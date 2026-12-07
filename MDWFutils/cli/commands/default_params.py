@@ -176,10 +176,12 @@ def _import_yaml(backend, ensemble_id, ensemble, command, variant):
     op_map = {
         "hmc-script": "HMC",
         "smear-script": "GLU",
+        "coulomb-script": "GLU_COULOMB",
         "wflow-script": "GLU",
         "mres-script": "WIT_MRES",
         "mres-mq-script": "WIT_MRES_MQ",
         "meson2pt-script": "WIT_MESON2PT",
+        "omega-script": "WIT_OMEGA",
         "zv-script": "WIT_Zv",
     }
     op_type = op_map.get(command, command.upper())

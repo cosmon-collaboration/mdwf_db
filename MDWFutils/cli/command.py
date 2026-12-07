@@ -311,6 +311,7 @@ class BaseCommand:
                 input_names = {
                     "hmc_xml": "HMC XML",
                     "wit_input": "WIT",
+                    "omega_input": "WIT",
                     "glu_input": "GLU",
                 }
                 input_type_name = self.input_builder_class.type_name
