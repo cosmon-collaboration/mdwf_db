@@ -1,0 +1,78 @@
+{% include 'common/sbatch_header.j2' %}
+
+set -euo pipefail
+
+cd "{{ coul_dir }}"
+mkdir -p jlog
+
+module load cpu
+module load intel-mixed/2023.2.0
+module load cray-fftw/3.3.10.8
+module load conda
+conda activate {{ conda_env }}
+
+# Record job start
+mdwf_db update -e {{ ensemble_id }} -o {{ operation }} -s RUNNING \
+  -p "slurm_job_id=$SLURM_JOB_ID config_start={{ config_start }} config_end={{ config_end }} config_increment={{ config_inc }} glu_input={{ glu_input_path }} workdir={{ coul_dir }} nodes={{ nodes }} gftype={{ gftype }} gf_tune={{ gf_tune }} accuracy={{ accuracy }} max_iters={{ max_iters }}" \
+  || true
+
+SECONDS=0
+
+{% include 'common/exit_trap.j2' %}
+
+GLU="{{ glu_exec_path }}"
+STEP={{ config_inc }}
+NSIM={{ nsim }}
+let 'Nth={{ cpus_per_task }} / NSIM'
+export OMP_NUM_THREADS=$Nth
+
+JOB_FAILED=0
+
+# Temporarily disable exit on error to handle background job failures gracefully
+set +e
+
+let 'mxcnf=STEP*NSIM'
+for((cnf={{ config_start }}; cnf<={{ config_end }}; cnf+=$mxcnf)); do
+    PIDS=()
+    for((i=0;i<$NSIM;i++)); do
+        let 'c=cnf+STEP*i'
+        (( c>{{ config_end }} )) && break
+
+        # Calculate CPU binding for physical and logical cores
+        let 'lo=i*Nth/2'
+        let 'hi=lo+Nth/2-1'
+        let 'loh=128+i*Nth/2'
+        let 'hih=loh+Nth/2-1'
+
+        echo "Config $c: CPUs $lo-$hi $loh-$hih"
+        export GOMP_CPU_AFFINITY="${lo}-${hi} ${loh}-${hih}"
+
+        in_cfg="{{ config_dir }}/{{ config_prefix }}${c}"
+        out_cfg="{{ coul_dir }}/{{ prefix_for_files }}n${c}"
+
+        # Check if input file exists
+        if [ ! -f "$in_cfg" ]; then
+            echo "ERROR: Input config file not found: $in_cfg" >&2
+            JOB_FAILED=1
+            continue
+        fi
+
+        echo "Running GLU for config $c: $GLU -i {{ glu_input_path }} -c $in_cfg -o $out_cfg"
+        "$GLU" -i "{{ glu_input_path }}" -c "$in_cfg" -o "$out_cfg" 2>&1 &
+        PIDS+=($!)
+    done
+
+    # Wait for all background jobs and check their exit codes
+    for pid in "${PIDS[@]}"; do
+        if ! wait $pid; then
+            echo "ERROR: GLU process failed for PID $pid (config may be corrupted or GLU error)" >&2
+            JOB_FAILED=1
+        fi
+    done
+done
+
+# Re-enable exit on error
+set -e
+
+# Exit with appropriate code for status tracking
+exit $JOB_FAILED

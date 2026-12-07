@@ -7,6 +7,7 @@ from ...ingest import IngestResult, MeasurementIngestor
 from ...parsers.gauge_obs import GaugeObsParser
 from ...parsers.meson2pt import Meson2ptParser
 from ...parsers.mres import MresParser
+from ...parsers.omega import OmegaParser
 from ...scanners.gauge_obs import GaugeObsScanner
 from ...scanners.meson2pt import (
     Meson2ptScanner,
@@ -14,6 +15,7 @@ from ...scanners.meson2pt import (
     make_measurement_type,
 )
 from ...scanners.mres import MresScanner
+from ...scanners.omega import OmegaScanner
 from ..ensemble_utils import add_ensemble_argument, get_backend_for_args
 
 
@@ -221,6 +223,78 @@ class IngestMeson2ptCommand:
         return 0
 
 
+class IngestOmegaCommand:
+    """Command to ingest Omega baryon correlator measurements."""
+
+    help = "Ingest Omega baryon correlators from omega/DATA/Omega_couln*.bin files"
+
+    def register(self, parser: argparse.ArgumentParser):
+        """Register arguments for this command."""
+        parser.description = """Ingest Omega baryon correlators from omega/DATA/Omega_couln*.bin files.
+
+Extracts the real part (column 3) of CORR lines using Creader with indices 0,0,0,0,0.
+Ignores backup files such as *.og.bin.
+
+EXAMPLES:
+  mdwf_db ingest omega -e 5 --dry-run
+  mdwf_db ingest omega -e 5
+  mdwf_db ingest omega -e 5 --creader /path/to/Creader --overwrite
+"""
+        add_ensemble_argument(parser)
+        parser.add_argument(
+            '--creader',
+            help='Path to creader binary (or use MDWF_CREADER_PATH env var)',
+        )
+        parser.add_argument(
+            '--overwrite',
+            action='store_true',
+            help='Re-parse existing measurements',
+        )
+        parser.add_argument(
+            '--clear',
+            action='store_true',
+            help='Delete all existing measurements before ingesting',
+        )
+        parser.add_argument(
+            '--dry-run',
+            action='store_true',
+            help='Show what would be ingested without writing to database',
+        )
+
+    def execute(self, args):
+        """Execute the ingest omega command."""
+        backend = get_backend_for_args(args)
+        ensemble_id, ensemble = backend.resolve_ensemble_identifier(args.ensemble)
+        if ensemble_id is None:
+            return 1
+
+        scanner = OmegaScanner()
+        parser = OmegaParser(
+            creader_path=args.creader,
+            ensemble_physics=ensemble.get('physics', {}),
+        )
+        ingestor = MeasurementIngestor(backend, scanner, parser, "omega")
+
+        ensemble_path = Path(ensemble['directory'])
+        result = ingestor.ingest(
+            ensemble_id,
+            ensemble_path,
+            overwrite=args.overwrite,
+            clear=args.clear,
+            dry_run=args.dry_run,
+        )
+
+        if args.dry_run:
+            print(f"Would ingest {result.would_ingest} configs, skip {result.skipped}")
+        else:
+            print(f"Ingested {result.ingested} configs, skipped {result.skipped}")
+            if result.errors:
+                error_configs = [str(cfg) for cfg, _ in result.errors]
+                print(f"Errors on {len(result.errors)} configs: {', '.join(error_configs[:10])}")
+
+        return 0
+
+
 class IngestAllCommand:
     """Command to ingest all available measurement types."""
     
@@ -325,7 +399,7 @@ class IngestAllCommand:
     def _get_ingestors(self, ensemble_physics, creader_path=None, ensemble_path=None):
         """Generate ingestors, skipping those with missing dependencies."""
         yield ("gauge_obs", GaugeObsScanner(), GaugeObsParser())
-        # mres and meson2pt require creader - skip if not available
+        # mres, meson2pt, and omega require creader - skip if not available
         try:
             yield ("mres", MresScanner(), MresParser(creader_path=creader_path, ensemble_physics=ensemble_physics))
         except ValueError as e:
@@ -343,6 +417,10 @@ class IngestAllCommand:
                 )
         except ValueError as e:
             print(f"  Skipping meson2pt: {e}")
+        try:
+            yield ("omega", OmegaScanner(), OmegaParser(creader_path=creader_path, ensemble_physics=ensemble_physics))
+        except ValueError as e:
+            print(f"  Skipping omega: {e}")
 
 
 class IngestCommand:
@@ -356,6 +434,7 @@ class IngestCommand:
             "gauge_obs": IngestGaugeObsCommand(),
             "mres": IngestMresCommand(),
             "meson2pt": IngestMeson2ptCommand(),
+            "omega": IngestOmegaCommand(),
             "all": IngestAllCommand(),
         }
     
@@ -376,6 +455,7 @@ EXAMPLES:
   mdwf_db ingest all --overwrite         # Re-parse existing measurements
   mdwf_db ingest all --clear             # Delete existing before ingesting
   mdwf_db ingest meson2pt -e 5   # ensemble-mass + all meson2pt_* variant folders
+  mdwf_db ingest omega -e 5      # Ingest omega baryon correlators for ensemble 5
 """,
         )
         # Add dummy -e argument at parent level so argparse doesn't confuse it with subcommand
@@ -387,13 +467,14 @@ EXAMPLES:
             variant_parser = variants.add_parser(
                 variant,
                 help=command.help,
+                formatter_class=argparse.RawDescriptionHelpFormatter,
             )
             command.register(variant_parser)
             variant_parser.set_defaults(func=command.execute)
     
     def _no_subcommand(self, args) -> int:
         """Called when no subcommand is specified."""
-        print("ERROR: ingest requires a subcommand: gauge_obs, mres, meson2pt, or all")
+        print("ERROR: ingest requires a subcommand: gauge_obs, mres, meson2pt, omega, or all")
         print()
         print("Examples:")
         print("  mdwf_db ingest gauge_obs -e 5")

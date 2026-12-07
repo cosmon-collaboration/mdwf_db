@@ -26,11 +26,13 @@ NSIM={{ nsim }}
 let 'Nth={{ cpus_per_task }} / NSIM'
 export OMP_NUM_THREADS=$Nth
 
+JOB_FAILED=0
+
 # Temporarily disable exit on error to handle background job failures gracefully
 set +e
 
 let 'mxcnf=STEP*NSIM'
-for((cnf={{ config_start }}; cnf<{{ config_end }}; cnf+=$mxcnf)); do
+for((cnf={{ config_start }}; cnf<={{ config_end }}; cnf+=$mxcnf)); do
     PIDS=()
     for((i=0;i<$NSIM;i++)); do
         let 'c=cnf+STEP*i'
