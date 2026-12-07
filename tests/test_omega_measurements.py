@@ -302,3 +302,33 @@ def test_omega_writers_and_query_all_preserve_separate_hdf5_groups(monkeypatch, 
         np.testing.assert_allclose(
             f5["ens1/omega/omega"][:], [[-27.0, -214.0], [-26.0, -210.0]]
         )
+
+
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        (["coulomb-script", "-h"], ["OUTPUTS:", "cnfg_coul/glu_coul.in", "EXAMPLES:"]),
+        (["coulomb", "-h"], ["coulomb-script", "config_start="]),
+        (["omega-script", "-h"], ["OUTPUTS:", "omega/DWF_omega.in", "comma-separated", "EXAMPLES:"]),
+        (["omega", "-h"], ["omega-script", "Configurations.first="]),
+        (["ingest", "omega", "-h"], ["0,0,0,0,0", "EXAMPLES:", "mdwf_db ingest omega"]),
+        (["query", "omega", "-h"], ["HDF5 LAYOUT:", "/{ensemble}/omega/cfgs", "EXAMPLES:"]),
+    ],
+)
+def test_cli_help_includes_usage_examples(monkeypatch, capsys, argv, expected):
+    import sys
+    from MDWFutils.cli.main import main
+
+    monkeypatch.setattr(sys, "argv", ["mdwf_db", *argv])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    for token in expected:
+        assert token in out
+    if argv[:2] == ["ingest", "omega"]:
+        monkeypatch.setattr(sys, "argv", ["mdwf_db", "ingest", "mres", "-h"])
+        with pytest.raises(SystemExit):
+            main()
+        assert "Omega baryon" not in capsys.readouterr().out
+

@@ -656,6 +656,19 @@ class QueryOmegaCommand(BaseQueryCommand):
     measurement_type = "omega"
     help = "Export Omega baryon correlators (real part, 0,0,0,0,0)"
 
+    def register(self, parser: argparse.ArgumentParser) -> None:
+        super().register(parser)
+        parser.description += """
+HDF5 LAYOUT:
+  /{ensemble}/omega/cfgs, omega (and config_list when available)
+
+EXAMPLES:
+  mdwf_db query omega -e 5                  # Print config summary to stdout
+  mdwf_db query omega -e 5 -o omega.h5      # Export to HDF5
+  mdwf_db query omega -e 5 -o omega.csv     # Export long-format CSV (cfg, t, omega)
+  mdwf_db query omega --list-fields         # Show available fields
+"""
+
     def prepare_data(self, measurements, physics, fields):
         return prepare_omega_data(measurements, fields)
 

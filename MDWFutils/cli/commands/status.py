@@ -62,6 +62,7 @@ EXAMPLES:
   mdwf_db status -e 5 --measured meson2pt  # Config numbers with meson2pt in DB (one per line)
   mdwf_db status -e 5 --measured meson2pt --variant ml0.0004_mc0.1234  # Mass-variant configs
   mdwf_db status -e 5 --missing meson2pt --cfg-range 100 500  # Missing in [100,500] ∩ config_list
+  mdwf_db status -e 5 --missing omega      # Configs missing omega in DB
   mdwf_db status --measurements all  # Show all measurement types for all ensembles
   mdwf_db status --measurements gauge_obs mres  # Show only gauge_obs and mres
   mdwf_db status -e 5 7 --measurements all  # Show measurements for ensembles 5 and 7

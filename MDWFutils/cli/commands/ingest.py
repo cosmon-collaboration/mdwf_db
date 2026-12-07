@@ -230,6 +230,16 @@ class IngestOmegaCommand:
 
     def register(self, parser: argparse.ArgumentParser):
         """Register arguments for this command."""
+        parser.description = """Ingest Omega baryon correlators from omega/DATA/Omega_couln*.bin files.
+
+Extracts the real part (column 3) of CORR lines using Creader with indices 0,0,0,0,0.
+Ignores backup files such as *.og.bin.
+
+EXAMPLES:
+  mdwf_db ingest omega -e 5 --dry-run
+  mdwf_db ingest omega -e 5
+  mdwf_db ingest omega -e 5 --creader /path/to/Creader --overwrite
+"""
         add_ensemble_argument(parser)
         parser.add_argument(
             '--creader',
@@ -457,6 +467,7 @@ EXAMPLES:
             variant_parser = variants.add_parser(
                 variant,
                 help=command.help,
+                formatter_class=argparse.RawDescriptionHelpFormatter,
             )
             command.register(variant_parser)
             variant_parser.set_defaults(func=command.execute)

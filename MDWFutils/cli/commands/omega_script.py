@@ -13,6 +13,27 @@ class OmegaCommand(BaseCommand):
     input_builder_class = OmegaInputContextBuilder
     default_variant = "default"
 
+    def _build_description(self) -> str:
+        base = super()._build_description()
+        examples = """
+
+OUTPUTS:
+  omega/DWF_omega.in
+  omega/slurm/omega_<first>_<last>.sh  (reads ../cnfg_coul/couln<cfg>)
+
+NOTES:
+  Pass multi-value WIT parameters comma-separated (pos, mom, twist, QuarkSmear);
+  they are rendered space-separated in DWF_omega.in.
+  AMA.NT defaults to ensemble T when omitted.
+
+EXAMPLES:
+  mdwf_db omega-script -e 5 -i "Configurations.first=148 Configurations.last=148"
+  mdwf_db omega -e . -i "Configurations.first=148 Configurations.last=200 Propagator_0.QuarkSmear=25,1,0"
+  mdwf_db omega-script -e 5 -i "AMA.SLOPPY_PREC=1E-6" -j "omp_num_threads=16" --update
+  mdwf_db omega-script -e 5 --dry-run
+  mdwf_db omega-script --params"""
+        return base + examples
+
     def custom_validation(self, input_params, job_params, ensemble):
         first = input_params.get("Configurations.first")
         last = input_params.get("Configurations.last")

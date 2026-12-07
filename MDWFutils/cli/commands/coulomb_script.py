@@ -14,6 +14,22 @@ class CoulombCommand(BaseCommand):
     input_builder_class = GluContextBuilder
     default_variant = "default"
 
+    def _build_description(self) -> str:
+        base = super()._build_description()
+        examples = """
+
+OUTPUTS:
+  cnfg_coul/glu_coul.in
+  cnfg_coul/slurm/coulomb_<start>_<end>.sh  (writes cnfg_coul/couln<cfg>)
+
+EXAMPLES:
+  mdwf_db coulomb-script -e 5 -j "config_start=148 config_end=200"
+  mdwf_db coulomb -e . -j "config_start=148 config_end=148 nsim=4"
+  mdwf_db coulomb-script -e 5 -i "GF_TUNE=0.12 MAX_ITERS=900" --update
+  mdwf_db coulomb-script -e 5 --dry-run
+  mdwf_db coulomb-script --params"""
+        return base + examples
+
     def custom_validation(self, input_params, job_params, ensemble):
         start = job_params.get("config_start")
         end = job_params.get("config_end")
