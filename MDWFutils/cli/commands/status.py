@@ -49,7 +49,7 @@ MODES:
 
 6. Measurements table mode (with --measurements specified):
    Shows a table of measurement counts for ensembles.
-   Use "all" to show all measurement types, or specify: gauge_obs mres meson2pt
+   Use "all" to show all measurement types, or specify: gauge_obs mres meson2pt omega
 
 EXAMPLES:
   mdwf_db status                    # List all ensembles
@@ -77,20 +77,20 @@ EXAMPLES:
     p.add_argument('--op', '--operation', type=int, metavar='OP_ID',
                    help='Show detailed information for a specific operation (requires -e)')
     p.add_argument('--missing', metavar='TYPE',
-                   choices=['gauge_obs', 'mres', 'meson2pt'],
+                   choices=['gauge_obs', 'mres', 'meson2pt', 'omega'],
                    help='List configs in config_list missing TYPE in the DB (requires -e). '
                         'Default: expected = thermalized configs (or all if C_therm unset). '
                         'Use --cfg-range to restrict expected set to [START,END] ∩ config_list.')
     p.add_argument('--measured', metavar='TYPE',
-                   choices=['gauge_obs', 'mres', 'meson2pt'], default=None,
+                   choices=['gauge_obs', 'mres', 'meson2pt', 'omega'], default=None,
                    help='Print config numbers that have TYPE in the DB, one per line (requires -e). '
                         'Not combinable with --missing.')
     p.add_argument('--cfg-range', nargs=2, type=int, metavar=('START', 'END'), default=None,
                    help='With --missing only: expected configs are config_list ∩ [START,END] inclusive. '
                         'Does not apply thermalization filter.')
     p.add_argument('--measurements', nargs='*', metavar='TYPE',
-                   choices=['all', 'gauge_obs', 'mres', 'meson2pt'],
-                   help='Show measurement counts table. Use "all" for all types, or specify: gauge_obs mres meson2pt. Use with -e to filter by ensemble(s).')
+                   choices=['all', 'gauge_obs', 'mres', 'meson2pt', 'omega'],
+                   help='Show measurement counts table. Use "all" for all types, or specify: gauge_obs mres meson2pt omega. Use with -e to filter by ensemble(s).')
     p.add_argument('--variant', metavar='LABEL', default='ensemble',
                    help="For meson2pt: 'ensemble' (default, unmodified ensemble "
                         "masses) or a mass-variant label like 'ml0.0004_mc0.1234' "
@@ -438,6 +438,11 @@ def _print_ensemble_details(backend, ensemble_id, ensemble):
         print(f"  {mtype}:")
         _print_measurement_summary(variant_configs, config_set, therm_cfg)
 
+    # Omega baryon
+    omega_configs = set(backend.get_measured_configs(ensemble_id, 'omega'))
+    print("  omega:")
+    _print_measurement_summary(omega_configs, config_set, therm_cfg)
+
     # Operations summary table
     print('\nOperations:')
     ops = backend.list_operations(ensemble_id)
@@ -653,7 +658,7 @@ def _show_measurements_table(backend, args):
     """Print measurement counts table for ensembles."""
     expand_meson2pt = not args.measurements or 'all' in args.measurements
     if expand_meson2pt:
-        measurement_types = ['gauge_obs', 'mres', 'meson2pt']
+        measurement_types = ['gauge_obs', 'mres', 'meson2pt', 'omega']
     else:
         measurement_types = [m for m in args.measurements if m != 'all']
     
@@ -673,7 +678,7 @@ def _show_measurements_table(backend, args):
         print('No ensembles found')
         return 0
 
-    # Expand meson2pt with stored mass-variant types across displayed ensembles
+    # Expand meson2pt in place with stored mass-variant types across displayed ensembles
     if expand_meson2pt:
         variant_types = set()
         for ensemble_id, _ensemble in ensembles:
@@ -681,11 +686,12 @@ def _show_measurements_table(backend, args):
                 t for t in backend.list_measurement_types(ensemble_id)
                 if t.startswith('meson2pt_')
             )
-        measurement_types = (
-            [m for m in measurement_types if m != 'meson2pt']
-            + ['meson2pt']
-            + sorted(variant_types)
-        )
+        expanded_types = []
+        for m in measurement_types:
+            expanded_types.append(m)
+            if m == 'meson2pt':
+                expanded_types.extend(sorted(variant_types))
+        measurement_types = expanded_types
     
     # Build table rows - one row per ensemble
     rows = []

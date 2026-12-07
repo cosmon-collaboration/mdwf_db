@@ -17,6 +17,7 @@ from ..writers import (
     prepare_gauge_obs_data,
     prepare_meson2pt_data,
     prepare_mres_data,
+    prepare_omega_data,
     GAUGE_OBS_FIELDS,
     MESON_ORDER,
     MESON_CORRELATORS,
@@ -83,11 +84,16 @@ MESON2PT_FIELD_SCHEMA = [
     FieldDef("eta_c_AP", "Eta_c AP correlator"),
 ]
 
+OMEGA_FIELD_SCHEMA = [
+    FieldDef("omega", "Omega baryon correlator (real part, Creader 0,0,0,0,0)"),
+]
+
 # Registry mapping measurement type to field schema
 FIELD_SCHEMAS = {
     'gauge_obs': GAUGE_OBS_FIELD_SCHEMA,
     'mres': MRES_FIELD_SCHEMA,
     'meson2pt': MESON2PT_FIELD_SCHEMA,
+    'omega': OMEGA_FIELD_SCHEMA,
 }
 
 
@@ -134,6 +140,7 @@ def generate_fields_help(measurement_type: str) -> str:
         'gauge_obs': "Gauge Observable Fields (scalar values per config)",
         'mres': "Residual Mass Correlator Fields (arrays per config)",
         'meson2pt': "Meson 2pt Correlator Fields (arrays per config)",
+        'omega': "Omega Baryon Correlator Fields (arrays per config)",
     }
     title = title_map.get(measurement_type, measurement_type)
     
@@ -643,6 +650,27 @@ meson2pt/ folder (unmodified ensemble masses).
                         print(f"  ... and {len(cfgs) - 20} more")
 
 
+class QueryOmegaCommand(BaseQueryCommand):
+    """Export Omega baryon correlators."""
+
+    measurement_type = "omega"
+    help = "Export Omega baryon correlators (real part, 0,0,0,0,0)"
+
+    def prepare_data(self, measurements, physics, fields):
+        return prepare_omega_data(measurements, fields)
+
+    def print_stdout(self, data, fields):
+        for ens_name, ens_data in data.items():
+            omega_data = ens_data.get('omega', {})
+            cfgs = omega_data.get('cfgs', [])
+            print(f"\nOmega for {ens_name}: {len(cfgs)} configs")
+            if cfgs:
+                print(f"  Config range: {min(cfgs)} - {max(cfgs)}")
+                print("  Configs:", ", ".join(str(c) for c in cfgs[:20]))
+                if len(cfgs) > 20:
+                    print(f"  ... and {len(cfgs) - 20} more")
+
+
 # =============================================================================
 # Query All command
 # =============================================================================
@@ -650,7 +678,7 @@ meson2pt/ folder (unmodified ensemble masses).
 class QueryAllCommand:
     """Export all measurement types."""
     
-    help = "Export all measurement types (gauge_obs, mres, meson2pt)"
+    help = "Export all measurement types (gauge_obs, mres, meson2pt, omega)"
     
     def register(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
@@ -714,7 +742,7 @@ EXAMPLES:
     
     def execute(self, args) -> int:
         if getattr(args, 'list_fields', False):
-            for mtype in ['gauge_obs', 'mres', 'meson2pt']:
+            for mtype in ['gauge_obs', 'mres', 'meson2pt', 'omega']:
                 print(generate_fields_help(mtype))
                 print()
             return 0
@@ -795,7 +823,26 @@ EXAMPLES:
                 if config_list:
                     meson_data['ensemble_config_list'] = config_list
                 ens_data['meson2pt'] = meson_data
-            
+
+            if cfg_list is not None:
+                measurements = backend.query_measurements(
+                    ens_id, 'omega', config_numbers=cfg_list,
+                )
+                measurements = _sort_by_config_list(measurements, cfg_list)
+            else:
+                measurements = backend.query_measurements(
+                    ens_id, 'omega',
+                    config_start=config_start,
+                    config_end=config_end,
+                )
+                measurements = _apply_stride(measurements, stride, config_start)
+            if measurements:
+                omega_data = prepare_omega_data(measurements)
+                config_list = ensemble.get('configurations', {}).get('config_list')
+                if config_list:
+                    omega_data['ensemble_config_list'] = config_list
+                ens_data['omega'] = omega_data
+
             if ens_data:
                 output_data[ens_name] = ens_data
         
@@ -823,6 +870,7 @@ class QueryCommand:
             "gauge_obs": QueryGaugeObsCommand(),
             "mres": QueryMresCommand(),
             "meson2pt": QueryMeson2ptCommand(),
+            "omega": QueryOmegaCommand(),
             "all": QueryAllCommand(),
         }
     
@@ -838,6 +886,7 @@ EXAMPLES:
   mdwf_db query gauge_obs -e 5              # Export to stdout
   mdwf_db query gauge_obs -e 5 -o data.h5   # Export to HDF5
   mdwf_db query meson2pt -e 5 --fields pion # Pion correlators only
+  mdwf_db query omega -e 5 -o omega.h5      # Omega baryon correlators to HDF5
   mdwf_db query all -e 5 -o ensemble5.h5    # All data for ensemble 5
   mdwf_db query all -e all -o all.h5        # All ensembles
   mdwf_db query all -e PRODUCTION -o prod.h5  # All PRODUCTION ensembles
@@ -867,7 +916,7 @@ EXAMPLES:
     
     def _no_subcommand(self, args) -> int:
         """Called when no subcommand is specified."""
-        print("ERROR: query requires a subcommand: gauge_obs, mres, meson2pt, or all")
+        print("ERROR: query requires a subcommand: gauge_obs, mres, meson2pt, omega, or all")
         print()
         print("Examples:")
         print("  mdwf_db query gauge_obs -e 5")

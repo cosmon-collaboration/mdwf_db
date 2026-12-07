@@ -25,6 +25,8 @@ MRES_CORRELATORS = ['PP', 'MP']
 MESON_ORDER = ['pion', 'kaon', 'eta_s', 'D', 'Ds', 'eta_c']
 MESON_CORRELATORS = ['PP', 'AP']
 
+OMEGA_FIELDS = ['omega']
+
 # Export names keyed by mass-rank pair (ranks 1=lightest), per LO chiPT
 RANK_PAIR_NAMES = {
     (1, 1): "pion",
@@ -130,7 +132,7 @@ def expand_fields(fields: Optional[List[str]], measurement_type: str) -> Set[str
     
     Args:
         fields: List of field names or None for all fields
-        measurement_type: One of 'gauge_obs', 'mres', 'meson2pt'
+        measurement_type: One of 'gauge_obs', 'mres', 'meson2pt', 'omega'
         
     Returns:
         Set of expanded field names
@@ -170,7 +172,12 @@ def expand_fields(fields: Optional[List[str]], measurement_type: str) -> Set[str
                 # Already fully specified (e.g., 'pion_PP')
                 expanded.add(f)
         return expanded
-    
+
+    elif measurement_type == 'omega':
+        if fields is None:
+            return set(OMEGA_FIELDS)
+        return {f for f in fields if f in OMEGA_FIELDS}
+
     return set()
 
 
@@ -184,7 +191,7 @@ def write_data(
     Args:
         data: Dictionary with ensemble_name keys containing measurement data
         output_path: Path to output file
-        measurement_type: One of 'gauge_obs', 'mres', 'meson2pt', 'all'
+        measurement_type: One of 'gauge_obs', 'mres', 'meson2pt', 'omega', 'all'
     """
     ext = output_path.suffix.lower()
     
@@ -209,6 +216,7 @@ def write_hdf5(
         gauge_obs:  /{ensemble}/cfgs, plaq, Q, ...
         meson2pt:   /{ensemble}/unitary/cfgs, pion_PP, pion_AP, ...
         mres:       /{ensemble}/unitary/mq{mass}/cfgs, PP, MP
+        omega:      /{ensemble}/omega/cfgs, omega
     """
     if not HAS_H5PY:
         raise ImportError("h5py is required for HDF5 output. Install with: pip install h5py")
@@ -244,6 +252,11 @@ def _write_ensemble_hdf5(
         mres_data = ensemble_data.get('mres', {})
         if mres_data:
             _write_mres_hdf5(f5, ensemble_name, mres_data)
+
+    if measurement_type in ('omega', 'all'):
+        omega_data = ensemble_data.get('omega', {})
+        if omega_data:
+            _write_omega_hdf5(f5, ensemble_name, omega_data)
 
 
 def _write_gauge_obs_hdf5(f5: 'h5py.File', ensemble_name: str, data: Dict[str, Any]) -> None:
@@ -347,6 +360,35 @@ def _write_mres_hdf5(f5: 'h5py.File', ensemble_name: str, data: Dict[str, Any]) 
                 f5.create_dataset(path, data=np.array(quark_data[corr]))
 
 
+def _write_omega_hdf5(f5: 'h5py.File', ensemble_name: str, data: Dict[str, Any]) -> None:
+    """Write Omega baryon correlators to HDF5.
+
+    Format: /{ensemble}/omega/cfgs, omega (and optional config_list)
+    """
+    base_path = f"{ensemble_name}/omega"
+    cfgs = data.get('cfgs', [])
+
+    if f"{base_path}/cfgs" in f5:
+        del f5[f"{base_path}/cfgs"]
+    cfg_dtype = _get_int_dtype(cfgs)
+    f5.create_dataset(f"{base_path}/cfgs", data=np.array(cfgs, dtype=cfg_dtype))
+
+    if 'ensemble_config_list' in data:
+        config_list = data['ensemble_config_list']
+        list_path = f"{base_path}/config_list"
+        if list_path in f5:
+            del f5[list_path]
+        list_dtype = _get_int_dtype(config_list)
+        f5.create_dataset(list_path, data=np.array(config_list, dtype=list_dtype))
+
+    for field in OMEGA_FIELDS:
+        if field in data:
+            path = f"{base_path}/{field}"
+            if path in f5:
+                del f5[path]
+            f5.create_dataset(path, data=np.array(data[field]))
+
+
 def write_csv(
     data: Dict[str, Any],
     output_path: Path,
@@ -425,6 +467,33 @@ def write_csv(
                         for corr in MRES_CORRELATORS:
                             if corr in quark_data and i < len(quark_data[corr]):
                                 row[corr] = quark_data[corr][i][t] if t < len(quark_data[corr][i]) else ''
+                        rows.append(row)
+
+        if measurement_type in ('omega', 'all'):
+            omega_data = ensemble_data.get('omega', {})
+            if omega_data:
+                cfgs = omega_data.get('cfgs', [])
+                t_extent = 0
+                for field in OMEGA_FIELDS:
+                    series = omega_data.get(field)
+                    if isinstance(series, (list, np.ndarray)):
+                        for entry in series:
+                            if isinstance(entry, (list, np.ndarray)) and len(entry) > 0:
+                                t_extent = len(entry)
+                                break
+                        if t_extent:
+                            break
+
+                for i, cfg in enumerate(cfgs):
+                    for t in range(t_extent):
+                        row = {
+                            'ensemble': ensemble_name,
+                            'cfg': cfg,
+                            't': t,
+                        }
+                        for field in OMEGA_FIELDS:
+                            if field in omega_data and i < len(omega_data[field]):
+                                row[field] = omega_data[field][i][t] if t < len(omega_data[field][i]) else ''
                         rows.append(row)
     
     if not rows:
@@ -616,4 +685,37 @@ def prepare_mres_data(
                 if f"{quark}_MP" in fields:
                     result[mq_key]['MP'].append(quarks[quark].get('MP', []))
     
+    return result
+
+
+def prepare_omega_data(
+    measurements: List[Dict[str, Any]],
+    fields: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    """Prepare Omega baryon measurements for export.
+
+    Args:
+        measurements: List of measurement documents from database
+        fields: Set of field names to include, or None for all
+
+    Returns:
+        Dict with cfgs and correlator arrays
+    """
+    if fields is None:
+        fields = set(OMEGA_FIELDS)
+
+    measurements = sorted(measurements, key=lambda m: m.get('config_number', 0))
+
+    result: Dict[str, Any] = {'cfgs': []}
+    for field in OMEGA_FIELDS:
+        if field in fields:
+            result[field] = []
+
+    for m in measurements:
+        result['cfgs'].append(m.get('config_number', 0))
+        data = m.get('data', {})
+        for field in OMEGA_FIELDS:
+            if field in fields:
+                result[field].append(data.get(field, []))
+
     return result

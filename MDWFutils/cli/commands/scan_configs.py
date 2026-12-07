@@ -12,6 +12,7 @@ from ...scanners.meson2pt import (
     make_measurement_type,
 )
 from ...scanners.mres import MresScanner
+from ...scanners.omega import OmegaScanner
 from ..ensemble_utils import add_ensemble_argument, get_backend_for_args
 
 
@@ -172,6 +173,20 @@ def do_scan(args):
             pending_list = sorted(thermalized_found - thermalized_existing) if pending > 0 else []
             measurement_stats.append((mtype, ingested, pending, pending_list))
             measurements_found = True
+
+        # Omega baryon
+        omega_scanner = OmegaScanner()
+        omega_files = omega_scanner.scan(ensemble_path)
+        if omega_files:
+            existing_omega = set(backend.get_measured_configs(ens_id, 'omega'))
+            found_configs = {r.config_number for r in omega_files}
+            thermalized_found = found_configs & thermalized_config_set
+            thermalized_existing = existing_omega & thermalized_config_set
+            ingested = len(thermalized_found & thermalized_existing)
+            pending = len(thermalized_found - thermalized_existing)
+            pending_list = sorted(thermalized_found - thermalized_existing) if pending > 0 else []
+            measurement_stats.append(('omega', ingested, pending, pending_list))
+            measurements_found = True
         
         # Print measurements section
         if measurements_found:
@@ -195,7 +210,7 @@ def do_scan(args):
         # Report missing (DB-only comparison)
         config_list = values if values else ens.get('configurations', {}).get('config_list', [])
         if config_list:
-            _report_missing(backend, ens_id, ens, config_list, gauge_files, mres_files, meson2pt_files)
+            _report_missing(backend, ens_id, ens, config_list, gauge_files, mres_files, meson2pt_files, omega_files=omega_files)
 
     print(f"\n{'=' * 50}")
     print(f"Scan complete: {updated} ensemble(s) updated")
@@ -229,7 +244,7 @@ def _infer_increment(values):
     return inc
 
 
-def _report_missing(backend, ensemble_id: int, ensemble: dict, config_list: list, gauge_files: list, mres_files: list, meson2pt_files: dict):
+def _report_missing(backend, ensemble_id: int, ensemble: dict, config_list: list, gauge_files: list, mres_files: list, meson2pt_files: dict, omega_files: list = None):
     """Report missing measurements (DB-only comparison).
     
     Only reports "missing" for measurement types that have SOME files present,
@@ -289,6 +304,18 @@ def _report_missing(backend, ensemble_id: int, ensemble: dict, config_list: list
                     warnings.append(f"{mtype}: {len(missing_meson2pt)} {config_label} have no files: {missing_meson2pt}")
                 else:
                     warnings.append(f"{mtype}: {len(missing_meson2pt)} {config_label} have no files")
+
+        # Omega missing (only if we found some omega files)
+        if omega_files:
+            measured_omega = set(backend.get_measured_configs(ensemble_id, 'omega'))
+            found_omega = {r.config_number for r in omega_files}
+            missing_omega = sorted(expected - measured_omega - found_omega)
+
+            if missing_omega:
+                if len(missing_omega) <= 8:
+                    warnings.append(f"omega: {len(missing_omega)} {config_label} have no files: {missing_omega}")
+                else:
+                    warnings.append(f"omega: {len(missing_omega)} {config_label} have no files")
         
         # Print warnings section if any
         if warnings:
