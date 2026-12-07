@@ -94,15 +94,17 @@ def do_scan(args):
             print(f"  Configurations: {total} total ({first}-{last}{inc_str})")
             
             if should_update:
+                updated_cfg = dict(cfg)
+                updated_cfg.update({
+                    'first': first,
+                    'last': last,
+                    'increment': increment,
+                    'total': total,
+                    'config_list': values,
+                })
                 backend.update_ensemble(
                     ens_id,
-                    configurations={
-                        'first': first,
-                        'last': last,
-                        'increment': increment,
-                        'total': total,
-                        'config_list': values,
-                    },
+                    configurations=updated_cfg,
                 )
                 updated += 1
                 print(f"    [updated in database]")
