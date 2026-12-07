@@ -4,8 +4,8 @@ __pycache__/
 *$py.class
 *.so
 *.egg-info/
-build/
-dist/
+/build/
+/dist/
 .eggs/
 
 # Test / coverage
@@ -28,8 +28,7 @@ env/
 .vscode/
 .cursor/
 
-# Agent / local AI tooling (keep locally, do not commit)
-AGENTS.md
+# Local editor / agent state (AGENTS.md and .agents/ are tracked)
 .cursorrules
 .claude/
 
