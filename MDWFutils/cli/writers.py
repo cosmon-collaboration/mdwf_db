@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Set
 
 import numpy as np
 
+from ..parsers.omega import OmegaParser
 from ..scanners.meson2pt import Meson2ptScanner
 
 try:
@@ -25,7 +26,17 @@ MRES_CORRELATORS = ['PP', 'MP']
 MESON_ORDER = ['pion', 'kaon', 'eta_s', 'D', 'Ds', 'eta_c']
 MESON_CORRELATORS = ['PP', 'AP']
 
-OMEGA_FIELDS = ['omega']
+OMEGA_FIELDS = ['omega_pos', 'omega_neg']
+OMEGA_FIELD_ATTRS = {
+    'omega_pos': {
+        'parity': 'positive',
+        'creader_indices': OmegaParser.DEFAULT_CHANNELS['omega_pos'],
+    },
+    'omega_neg': {
+        'parity': 'negative',
+        'creader_indices': OmegaParser.DEFAULT_CHANNELS['omega_neg'],
+    },
+}
 
 # Export names keyed by mass-rank pair (ranks 1=lightest), per LO chiPT
 RANK_PAIR_NAMES = {
@@ -176,7 +187,13 @@ def expand_fields(fields: Optional[List[str]], measurement_type: str) -> Set[str
     elif measurement_type == 'omega':
         if fields is None:
             return set(OMEGA_FIELDS)
-        return {f for f in fields if f in OMEGA_FIELDS}
+        expanded = set()
+        for f in fields:
+            if f == 'omega':
+                expanded.update(OMEGA_FIELDS)
+            elif f in OMEGA_FIELDS:
+                expanded.add(f)
+        return expanded
 
     return set()
 
@@ -216,7 +233,7 @@ def write_hdf5(
         gauge_obs:  /{ensemble}/cfgs, plaq, Q, ...
         meson2pt:   /{ensemble}/unitary/cfgs, pion_PP, pion_AP, ...
         mres:       /{ensemble}/unitary/mq{mass}/cfgs, PP, MP
-        omega:      /{ensemble}/omega/cfgs, omega
+        omega:      /{ensemble}/omega/cfgs, omega_pos, omega_neg
     """
     if not HAS_H5PY:
         raise ImportError("h5py is required for HDF5 output. Install with: pip install h5py")
@@ -363,7 +380,8 @@ def _write_mres_hdf5(f5: 'h5py.File', ensemble_name: str, data: Dict[str, Any]) 
 def _write_omega_hdf5(f5: 'h5py.File', ensemble_name: str, data: Dict[str, Any]) -> None:
     """Write Omega baryon correlators to HDF5.
 
-    Format: /{ensemble}/omega/cfgs, omega (and optional config_list)
+    Format: /{ensemble}/omega/cfgs, omega_pos, omega_neg (and optional config_list)
+    with ``parity`` and ``creader_indices`` attributes on each correlator dataset.
     """
     base_path = f"{ensemble_name}/omega"
     cfgs = data.get('cfgs', [])
@@ -386,7 +404,9 @@ def _write_omega_hdf5(f5: 'h5py.File', ensemble_name: str, data: Dict[str, Any])
             path = f"{base_path}/{field}"
             if path in f5:
                 del f5[path]
-            f5.create_dataset(path, data=np.array(data[field]))
+            ds = f5.create_dataset(path, data=np.array(data[field]))
+            for attr_key, attr_val in OMEGA_FIELD_ATTRS.get(field, {}).items():
+                ds.attrs[attr_key] = attr_val
 
 
 def write_csv(

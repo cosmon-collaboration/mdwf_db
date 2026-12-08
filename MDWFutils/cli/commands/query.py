@@ -21,6 +21,7 @@ from ..writers import (
     GAUGE_OBS_FIELDS,
     MESON_ORDER,
     MESON_CORRELATORS,
+    OMEGA_FIELDS,
 )
 from ...scanners.meson2pt import make_measurement_type, parse_variant_label, parse_variant_quarks
 
@@ -85,7 +86,9 @@ MESON2PT_FIELD_SCHEMA = [
 ]
 
 OMEGA_FIELD_SCHEMA = [
-    FieldDef("omega", "Omega baryon correlator (real part, Creader 0,0,0,0,0)"),
+    FieldDef("omega", "Omega baryon (both parities)", expands_to=["omega_pos", "omega_neg"]),
+    FieldDef("omega_pos", "Omega positive-parity correlator (real part, Creader 0,0,0,0,0)"),
+    FieldDef("omega_neg", "Omega negative-parity correlator (real part, Creader 0,1,0,0,0)"),
 ]
 
 # Registry mapping measurement type to field schema
@@ -654,19 +657,21 @@ class QueryOmegaCommand(BaseQueryCommand):
     """Export Omega baryon correlators."""
 
     measurement_type = "omega"
-    help = "Export Omega baryon correlators (real part, 0,0,0,0,0)"
+    help = "Export Omega baryon correlators (omega_pos, omega_neg)"
 
     def register(self, parser: argparse.ArgumentParser) -> None:
         super().register(parser)
         parser.description += """
 HDF5 LAYOUT:
-  /{ensemble}/omega/cfgs, omega (and config_list when available)
+  /{ensemble}/omega/cfgs, omega_pos, omega_neg (and config_list when available)
+  Each correlator dataset includes 'parity' and 'creader_indices' attributes.
 
 EXAMPLES:
-  mdwf_db query omega -e 5                  # Print config summary to stdout
-  mdwf_db query omega -e 5 -o omega.h5      # Export to HDF5
-  mdwf_db query omega -e 5 -o omega.csv     # Export long-format CSV (cfg, t, omega)
-  mdwf_db query omega --list-fields         # Show available fields
+  mdwf_db query omega -e 5                    # Print config summary to stdout
+  mdwf_db query omega -e 5 -o omega.h5        # Export both parities to HDF5
+  mdwf_db query omega -e 5 --fields omega_pos # Export positive parity only
+  mdwf_db query omega -e 5 -o omega.csv       # Export CSV (cfg, t, omega_pos, omega_neg)
+  mdwf_db query omega --list-fields           # Show available fields
 """
 
     def prepare_data(self, measurements, physics, fields):
@@ -676,7 +681,10 @@ EXAMPLES:
         for ens_name, ens_data in data.items():
             omega_data = ens_data.get('omega', {})
             cfgs = omega_data.get('cfgs', [])
+            channels = [f for f in OMEGA_FIELDS if f in omega_data]
             print(f"\nOmega for {ens_name}: {len(cfgs)} configs")
+            if channels:
+                print(f"  Channels: {', '.join(channels)}")
             if cfgs:
                 print(f"  Config range: {min(cfgs)} - {max(cfgs)}")
                 print("  Configs:", ", ".join(str(c) for c in cfgs[:20]))

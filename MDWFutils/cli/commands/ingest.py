@@ -232,7 +232,9 @@ class IngestOmegaCommand:
         """Register arguments for this command."""
         parser.description = """Ingest Omega baryon correlators from omega/DATA/Omega_couln*.bin files.
 
-Extracts the real part (column 3) of CORR lines using Creader with indices 0,0,0,0,0.
+Extracts the real part (column 3) of CORR lines via two Creader calls:
+  omega_pos  0,0,0,0,0  (positive parity)
+  omega_neg  0,1,0,0,0  (negative parity)
 Ignores backup files such as *.og.bin.
 
 EXAMPLES:
