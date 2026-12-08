@@ -13,19 +13,23 @@ from .base import BaseParser
 class OmegaParser(BaseParser):
     """Parser for WIT Strange_Baryons Omega correlator files.
 
-    Uses the external Creader binary to extract the real part (column 3) of
-    CORR lines for indices ``0,0,0,0,0`` by default.
+    Uses two separate Creader invocations to extract the real part (column 3)
+    of CORR lines for positive parity (``omega_pos``, ``0,0,0,0,0``) and
+    negative parity (``omega_neg``, ``0,1,0,0,0``).
     """
 
     NERSC_CREADER = (
         "/global/cfs/cdirs/m2986/cosmon/mdwf/software/build/wit_cpu/devel/extractor/Creader"
     )
-    DEFAULT_INDICES = "0,0,0,0,0"
+    DEFAULT_CHANNELS: Dict[str, str] = {
+        "omega_pos": "0,0,0,0,0",
+        "omega_neg": "0,1,0,0,0",
+    }
 
     def __init__(
         self,
         creader_path: Optional[str] = None,
-        indices: str = DEFAULT_INDICES,
+        channels: Optional[Dict[str, str]] = None,
         ensemble_physics: Optional[Dict[str, float]] = None,
     ):
         self.creader_path = creader_path or os.getenv("MDWF_CREADER_PATH")
@@ -35,17 +39,20 @@ class OmegaParser(BaseParser):
             raise ValueError(
                 "creader path not specified. Set MDWF_CREADER_PATH environment variable."
             )
-        self.indices = indices
+        self.channels = dict(channels) if channels is not None else dict(self.DEFAULT_CHANNELS)
         self.ensemble_physics = ensemble_physics or {}
 
     def parse(self, file_path: Path, metadata: Dict[str, Any]) -> Dict[str, Any]:
-        """Parse an Omega binary file and record provenance in metadata."""
+        """Parse an Omega binary file into parity channels and record metadata."""
         target = Path(metadata.get("files", {}).get("omega", file_path))
-        omega_corr = self._parse_creader_output(target, self.indices)
+        data = {
+            channel: self._parse_creader_output(target, indices)
+            for channel, indices in self.channels.items()
+        }
 
         doc_meta = metadata.setdefault("metadata", {})
         doc_meta["source_files"] = [target.name]
-        doc_meta["creader_indices"] = self.indices
+        doc_meta["creader_indices"] = dict(self.channels)
         masses = {
             k: float(self.ensemble_physics[k])
             for k in ("ml", "ms")
@@ -54,7 +61,7 @@ class OmegaParser(BaseParser):
         if masses:
             doc_meta["masses"] = masses
 
-        return {"omega": omega_corr}
+        return data
 
     def _parse_creader_output(self, file_path: Path, indices: str) -> List[float]:
         """Run Creader and extract the real correlator value (3rd token) from CORR lines."""

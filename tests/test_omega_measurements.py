@@ -3,6 +3,7 @@
 import csv
 import json
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,13 +13,14 @@ from MDWFutils.cli.commands import ingest as ingest_cmd
 from MDWFutils.cli.commands import query as query_cmd
 from MDWFutils.cli.commands import scan_configs as scan_cmd
 from MDWFutils.cli.commands import status as status_cmd
+from MDWFutils.cli.main import main
 from MDWFutils.cli.writers import expand_fields, prepare_omega_data, write_data
 from MDWFutils.parsers.omega import OmegaParser
 from MDWFutils.scanners.omega import OmegaScanner
 
 from tests.conftest import FakeBackend, make_ensemble
 
-SAMPLE_CREADER_STDOUT = """\
+SAMPLE_POS_STDOUT = """\
 Read and computed checksums agree
 Ngsrc 1 | Ngsnk 2
 Gsrc = 0 | Gsnk = 0 | Px = 0.000000 | Py = 0.000000 | Pz = 0.000000
@@ -27,6 +29,17 @@ Match :: Momlist 0.000000 0.000000 0.000000
 CORR_0,0 0 -2.698111466405e+01 1.798367267024e-02
 CORR_0,0 1 -2.143167824168e+02 2.310205461631e-01
 CORR_0,0 2 -3.766753382892e+01 7.527873654418e-02
+"""
+
+SAMPLE_NEG_STDOUT = """\
+Read and computed checksums agree
+Ngsrc 1 | Ngsnk 2
+Gsrc = 0 | Gsnk = 1 | Px = 0.000000 | Py = 0.000000 | Pz = 0.000000
+Match :: Momlist 0.000000 0.000000 0.000000
+
+CORR_0,1 0 -2.696884763956e+01 4.601941997365e-02
+CORR_0,1 1 -1.225660762154e+02 4.029002041344e-02
+CORR_0,1 2 -1.875777722750e+01 1.744504465772e-02
 """
 
 INVALID_INDEX_STDOUT = """\
@@ -57,14 +70,18 @@ def test_omega_scanner_empty_when_dir_missing(tmp_path):
     assert OmegaScanner().scan(tmp_path) == []
 
 
-def test_omega_parser_extracts_real_part_and_provenance(monkeypatch, tmp_path):
+def test_omega_parser_extracts_both_parities_and_provenance(monkeypatch, tmp_path):
     bin_path = tmp_path / "Omega_couln148.bin"
     bin_path.write_bytes(b"")
-    captured = {}
+    calls = []
+    outputs = {
+        "0,0,0,0,0": SAMPLE_POS_STDOUT,
+        "0,1,0,0,0": SAMPLE_NEG_STDOUT,
+    }
 
     def fake_run(cmd, capture_output, text, check):
-        captured["cmd"] = cmd
-        return SimpleNamespace(stdout=SAMPLE_CREADER_STDOUT, stderr="")
+        calls.append(cmd)
+        return SimpleNamespace(stdout=outputs[cmd[2]], stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
@@ -75,14 +92,23 @@ def test_omega_parser_extracts_real_part_and_provenance(monkeypatch, tmp_path):
     meta = {"files": {"omega": str(bin_path)}}
     data = parser.parse(bin_path, meta)
 
-    assert captured["cmd"] == ["/opt/Creader", str(bin_path), "0,0,0,0,0"]
+    assert calls == [
+        ["/opt/Creader", str(bin_path), "0,0,0,0,0"],
+        ["/opt/Creader", str(bin_path), "0,1,0,0,0"],
+    ]
     assert data == {
-        "omega": pytest.approx(
+        "omega_pos": pytest.approx(
             [-26.98111466405, -214.3167824168, -37.66753382892]
-        )
+        ),
+        "omega_neg": pytest.approx(
+            [-26.96884763956, -122.5660762154, -18.75777722750]
+        ),
     }
     assert meta["metadata"]["source_files"] == ["Omega_couln148.bin"]
-    assert meta["metadata"]["creader_indices"] == "0,0,0,0,0"
+    assert meta["metadata"]["creader_indices"] == {
+        "omega_pos": "0,0,0,0,0",
+        "omega_neg": "0,1,0,0,0",
+    }
     assert meta["metadata"]["masses"] == {"ml": 0.0195, "ms": 0.0725}
 
 
@@ -93,16 +119,17 @@ def test_omega_parser_requires_creader_path(monkeypatch):
         OmegaParser()
 
 
-def test_omega_parser_rejects_empty_corr_output(monkeypatch, tmp_path):
+def test_omega_parser_rejects_empty_corr_output_on_either_channel(monkeypatch, tmp_path):
     bin_path = tmp_path / "Omega_couln148.bin"
     bin_path.write_bytes(b"")
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(stdout=INVALID_INDEX_STDOUT, stderr=""),
-    )
-    parser = OmegaParser(creader_path="/opt/Creader", indices="1,0,0,0,0")
-    with pytest.raises(ValueError, match="No CORR lines"):
+
+    def fake_run(cmd, capture_output, text, check):
+        stdout = SAMPLE_POS_STDOUT if cmd[2] == "0,0,0,0,0" else INVALID_INDEX_STDOUT
+        return SimpleNamespace(stdout=stdout, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    parser = OmegaParser(creader_path="/opt/Creader")
+    with pytest.raises(ValueError, match="No CORR lines.*0,1,0,0,0"):
         parser.parse(bin_path, {})
 
 
@@ -131,7 +158,9 @@ def test_ingest_omega_and_ingest_all(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(ingest_cmd, "get_backend_for_args", lambda args: backend)
     monkeypatch.setattr(
-        OmegaParser, "_parse_creader_output", lambda self, fp, idx: [-27.0, -214.0]
+        OmegaParser,
+        "_parse_creader_output",
+        lambda self, fp, idx: [-27.0, -214.0] if idx == "0,0,0,0,0" else [-26.9, -122.5],
     )
 
     dry_args = SimpleNamespace(
@@ -147,6 +176,10 @@ def test_ingest_omega_and_ingest_all(monkeypatch, tmp_path, capsys):
     assert ingest_cmd.IngestOmegaCommand().execute(run_args) == 0
     assert "Ingested 2 configs, skipped 0" in capsys.readouterr().out
     assert backend.get_measured_configs(eid, "omega") == [148, 152]
+    assert backend.measurements[(eid, 148, "omega")]["data"] == {
+        "omega_pos": [-27.0, -214.0],
+        "omega_neg": [-26.9, -122.5],
+    }
 
     # Re-running skips existing
     assert ingest_cmd.IngestOmegaCommand().execute(run_args) == 0
@@ -157,8 +190,7 @@ def test_ingest_omega_and_ingest_all(monkeypatch, tmp_path, capsys):
         ensemble=str(eid), creader="/bin/true", overwrite=True, clear=False, dry_run=False
     )
     assert ingest_cmd.IngestAllCommand().execute(all_args) == 0
-    out = capsys.readouterr().out
-    assert "omega: ingested 2, skipped 0" in out
+    assert "omega: ingested 2, skipped 0" in capsys.readouterr().out
 
 
 def test_scan_and_status_report_omega(monkeypatch, tmp_path, capsys):
@@ -182,7 +214,9 @@ def test_scan_and_status_report_omega(monkeypatch, tmp_path, capsys):
         "thermalized": 148,
     }
     backend = FakeBackend({1: ens})
-    backend.add_measurement(1, 148, "omega", {"omega": [-27.0, -214.0]})
+    backend.add_measurement(
+        1, 148, "omega", {"omega_pos": [-27.0, -214.0], "omega_neg": [-26.9, -122.5]}
+    )
 
     monkeypatch.setattr(scan_cmd, "get_backend_for_args", lambda args: backend)
     assert scan_cmd.do_scan(SimpleNamespace(ensemble="1", force=False)) == 0
@@ -193,7 +227,9 @@ def test_scan_and_status_report_omega(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(status_cmd, "get_backend_for_args", lambda args: backend)
     monkeypatch.setattr(
-        status_cmd, "resolve_ensemble_from_args", lambda args, backend=None: (1, backend.get_ensemble(1))
+        status_cmd,
+        "resolve_ensemble_from_args",
+        lambda args, backend=None: (1, backend.get_ensemble(1)),
     )
 
     # Detail view
@@ -202,8 +238,7 @@ def test_scan_and_status_report_omega(monkeypatch, tmp_path, capsys):
         missing=None, measured=None, cfg_range=None, measurements=None, variant="ensemble",
     )
     assert status_cmd.do_status(detail_args) == 0
-    detail_out = capsys.readouterr().out
-    assert "omega:\n    Measured: 1/3 configs" in detail_out
+    assert "omega:\n    Measured: 1/3 configs" in capsys.readouterr().out
 
     # --measured omega
     measured_args = SimpleNamespace(**{**vars(detail_args), "measured": "omega"})
@@ -235,19 +270,26 @@ def test_scan_and_status_report_omega(monkeypatch, tmp_path, capsys):
     assert "meson2pt_MEASURED" not in omega_header
 
 
-def test_omega_writers_and_query_all_preserve_separate_hdf5_groups(monkeypatch, tmp_path, capsys):
+def test_omega_writers_attrs_field_selection_and_query_all(monkeypatch, tmp_path, capsys):
     h5py = pytest.importorskip("h5py")
 
-    assert expand_fields(None, "omega") == {"omega"}
-    assert expand_fields(["omega", "unknown"], "omega") == {"omega"}
+    assert expand_fields(None, "omega") == {"omega_pos", "omega_neg"}
+    assert expand_fields(["omega"], "omega") == {"omega_pos", "omega_neg"}
+    assert expand_fields(["omega_pos", "unknown"], "omega") == {"omega_pos"}
+    assert expand_fields(["omega_neg"], "omega") == {"omega_neg"}
 
-    prepared = prepare_omega_data(
-        [
-            {"config_number": 152, "data": {"omega": [-2.0, -4.0]}},
-            {"config_number": 148, "data": {"omega": [-1.0, -3.0]}},
-        ]
-    )
-    assert prepared == {"cfgs": [148, 152], "omega": [[-1.0, -3.0], [-2.0, -4.0]]}
+    docs = [
+        {"config_number": 152, "data": {"omega_pos": [-2.0, -4.0], "omega_neg": [-1.5, -3.5]}},
+        {"config_number": 148, "data": {"omega_pos": [-1.0, -3.0], "omega_neg": [-0.5, -2.5]}},
+    ]
+    prepared = prepare_omega_data(docs)
+    assert prepared == {
+        "cfgs": [148, 152],
+        "omega_pos": [[-1.0, -3.0], [-2.0, -4.0]],
+        "omega_neg": [[-0.5, -2.5], [-1.5, -3.5]],
+    }
+    pos_only = prepare_omega_data(docs, fields={"omega_pos"})
+    assert set(pos_only) == {"cfgs", "omega_pos"}
 
     # CSV and JSON exports
     csv_out = tmp_path / "omega.csv"
@@ -255,12 +297,19 @@ def test_omega_writers_and_query_all_preserve_separate_hdf5_groups(monkeypatch, 
     with open(csv_out, newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert len(rows) == 4
-    assert rows[0] == {"ensemble": "ens1", "cfg": "148", "t": "0", "omega": "-1.0"}
-    assert rows[3] == {"ensemble": "ens1", "cfg": "152", "t": "1", "omega": "-4.0"}
+    assert rows[0] == {
+        "ensemble": "ens1", "cfg": "148", "t": "0", "omega_pos": "-1.0", "omega_neg": "-0.5"
+    }
+    assert rows[3] == {
+        "ensemble": "ens1", "cfg": "152", "t": "1", "omega_pos": "-4.0", "omega_neg": "-3.5"
+    }
 
     json_out = tmp_path / "omega.json"
     write_data({"ens1": {"omega": prepared}}, json_out, "omega")
-    assert json.loads(json_out.read_text())["ens1"]["omega"]["cfgs"] == [148, 152]
+    loaded = json.loads(json_out.read_text())["ens1"]["omega"]
+    assert loaded["cfgs"] == [148, 152]
+    assert loaded["omega_pos"] == [[-1.0, -3.0], [-2.0, -4.0]]
+    assert loaded["omega_neg"] == [[-0.5, -2.5], [-1.5, -3.5]]
 
     # Query omega + query all into HDF5 without colliding with meson2pt unitary/cfgs
     ens = make_ensemble(tmp_path, ensemble_id=1, nickname="ens1")
@@ -270,14 +319,22 @@ def test_omega_writers_and_query_all_preserve_separate_hdf5_groups(monkeypatch, 
     backend.add_measurement(
         1, 100, "meson2pt", {"mesons": {"pion": {"PP": [1.0, 0.5], "AP": [0.2, 0.1]}}}
     )
-    backend.add_measurement(1, 148, "omega", {"omega": [-27.0, -214.0]})
-    backend.add_measurement(1, 152, "omega", {"omega": [-26.0, -210.0]})
+    backend.add_measurement(
+        1, 148, "omega", {"omega_pos": [-27.0, -214.0], "omega_neg": [-26.9, -122.5]}
+    )
+    backend.add_measurement(
+        1, 152, "omega", {"omega_pos": [-26.0, -210.0], "omega_neg": [-25.8, -120.0]}
+    )
 
     monkeypatch.setattr(query_cmd, "get_backend_for_args", lambda args: backend)
 
     # --list-fields
     assert query_cmd.QueryOmegaCommand().execute(SimpleNamespace(list_fields=True)) == 0
-    assert "Omega baryon correlator" in capsys.readouterr().out
+    fields_out = capsys.readouterr().out
+    assert "omega_pos" in fields_out
+    assert "omega_neg" in fields_out
+    assert "0,0,0,0,0" in fields_out
+    assert "0,1,0,0,0" in fields_out
 
     # stdout summary
     stdout_args = SimpleNamespace(
@@ -285,9 +342,24 @@ def test_omega_writers_and_query_all_preserve_separate_hdf5_groups(monkeypatch, 
         cfg_range=None, cfg_inc=None, cfg_list=None, include_pretherm=False,
     )
     assert query_cmd.QueryOmegaCommand().execute(stdout_args) == 0
-    assert "Omega for ens1: 2 configs" in capsys.readouterr().out
+    summary = capsys.readouterr().out
+    assert "Omega for ens1: 2 configs" in summary
+    assert "Channels: omega_pos, omega_neg" in summary
 
-    # query all HDF5 keeps /ens1/unitary/cfgs and /ens1/omega/cfgs independent
+    # single-field HDF5 export
+    h5_neg = tmp_path / "neg.h5"
+    neg_args = SimpleNamespace(
+        list_fields=False, ensemble=["1"], output=h5_neg, fields=["omega_neg"],
+        cfg_range=None, cfg_inc=None, cfg_list=None, include_pretherm=False,
+    )
+    assert query_cmd.QueryOmegaCommand().execute(neg_args) == 0
+    with h5py.File(h5_neg, "r") as f5:
+        assert "ens1/omega/omega_neg" in f5
+        assert "ens1/omega/omega_pos" not in f5
+        assert f5["ens1/omega/omega_neg"].attrs["parity"] == "negative"
+        assert f5["ens1/omega/omega_neg"].attrs["creader_indices"] == "0,1,0,0,0"
+
+    # query all HDF5 keeps /ens1/unitary/cfgs and /ens1/omega/cfgs independent with attrs
     h5_out = tmp_path / "all.h5"
     all_args = SimpleNamespace(
         list_fields=False, ensemble=["1"], output=h5_out,
@@ -299,9 +371,14 @@ def test_omega_writers_and_query_all_preserve_separate_hdf5_groups(monkeypatch, 
         assert list(f5["ens1/unitary/cfgs"][:]) == [100]
         assert list(f5["ens1/omega/cfgs"][:]) == [148, 152]
         assert list(f5["ens1/omega/config_list"][:]) == [100, 148, 152]
-        np.testing.assert_allclose(
-            f5["ens1/omega/omega"][:], [[-27.0, -214.0], [-26.0, -210.0]]
-        )
+        ds_pos = f5["ens1/omega/omega_pos"]
+        ds_neg = f5["ens1/omega/omega_neg"]
+        np.testing.assert_allclose(ds_pos[:], [[-27.0, -214.0], [-26.0, -210.0]])
+        np.testing.assert_allclose(ds_neg[:], [[-26.9, -122.5], [-25.8, -120.0]])
+        assert ds_pos.attrs["parity"] == "positive"
+        assert ds_pos.attrs["creader_indices"] == "0,0,0,0,0"
+        assert ds_neg.attrs["parity"] == "negative"
+        assert ds_neg.attrs["creader_indices"] == "0,1,0,0,0"
 
 
 @pytest.mark.parametrize(
@@ -311,14 +388,11 @@ def test_omega_writers_and_query_all_preserve_separate_hdf5_groups(monkeypatch, 
         (["coulomb", "-h"], ["coulomb-script", "config_start="]),
         (["omega-script", "-h"], ["OUTPUTS:", "omega/DWF_omega.in", "comma-separated", "EXAMPLES:"]),
         (["omega", "-h"], ["omega-script", "Configurations.first="]),
-        (["ingest", "omega", "-h"], ["0,0,0,0,0", "EXAMPLES:", "mdwf_db ingest omega"]),
-        (["query", "omega", "-h"], ["HDF5 LAYOUT:", "/{ensemble}/omega/cfgs", "EXAMPLES:"]),
+        (["ingest", "omega", "-h"], ["omega_pos", "0,0,0,0,0", "omega_neg", "0,1,0,0,0", "EXAMPLES:"]),
+        (["query", "omega", "-h"], ["HDF5 LAYOUT:", "omega_pos, omega_neg", "parity", "EXAMPLES:"]),
     ],
 )
 def test_cli_help_includes_usage_examples(monkeypatch, capsys, argv, expected):
-    import sys
-    from MDWFutils.cli.main import main
-
     monkeypatch.setattr(sys, "argv", ["mdwf_db", *argv])
     with pytest.raises(SystemExit) as exc:
         main()
@@ -331,4 +405,3 @@ def test_cli_help_includes_usage_examples(monkeypatch, capsys, argv, expected):
         with pytest.raises(SystemExit):
             main()
         assert "Omega baryon" not in capsys.readouterr().out
-
