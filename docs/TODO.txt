@@ -7,6 +7,7 @@ Self-contained tracker for pending engineering slices, external confirmations, a
 - [ ] **Open-source `LICENSE` & copyright notice:** Confirm choice of permissive license (`BSD-3-Clause` vs. `Apache-2.0`) and required LBL / Cosmon copyright attribution before adding root `LICENSE`.
 - [ ] **LBL Hub server hardware & network specs:** Check CPU, RAM, disk capacity (for DB + `.h5` Lakehouse cache), backup mount options, and inbound port `443` / DNS routing (`Caddy` + `oauth2-proxy`) on the LBL server.
 - [ ] **NERSC HPSS tooling check:** Re-confirm `hsi` checksum helpers and `htar` availability status on Perlmutter `xfer`/`cron` nodes prior to Phase 2 deployment.
+- [ ] **GitHub Actions enablement:** Ask a `cosmon-collaboration` organization admin to enable GitHub Actions on `mdwf_db` so `.github/workflows/ci.yml` runs automatically on pull requests.
 
 ## Phase 1 — Repository Harness, Governance, & Specifications (Active)
 
@@ -19,7 +20,7 @@ Work proceeds in small, unit-tested commits across three sequential PRs:
 - **PR 1B (`docs/agent-governance`):**
   - [ ] Commit 1: Add `.agents/skills/repo-prose/SKILL.md` (self-contained technical prose standard: present-state specs, explicit *designed, not yet implemented* markers, no lifecycle labels as technical identifiers).
   - [ ] Commit 2: Add `docs/design-review.md`, `.githooks/commit-msg` (verifying `Design-Signed-Off-By` checklist digest), `.githooks/pre-commit`, and `tests/test_commit_hooks.py`.
-  - [x] Commit 3: Rewrite tracked root `AGENTS.md` (~150 lines with task-routing table; no separate `CLAUDE.md`), add `CONTRIBUTING.md`, and assert required governance files in `tests/test_architecture_boundaries.py`.
+  - [ ] Commit 3: Rewrite tracked root `AGENTS.md` (~150 lines with task-routing table; no separate `CLAUDE.md`), add `CONTRIBUTING.md`, and assert required governance files in `tests/test_architecture_boundaries.py`.
 - **PR 1C (`docs/architecture-specs`):**
   - [x] Seed `GLOSSARY.md`, `docs/core-design.md`, `docs/format-spec.md`, and `docs/TODO.txt` so full architectural context is tracked in git.
   - [ ] Add `docs/operating.md` (present NERSC runtime + designed LBL Hub/HPSS runbook structure) and root `README.md`.
