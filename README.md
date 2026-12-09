@@ -55,6 +55,7 @@ Unit tests run offline using `FakeBackend` and temporary directories (see [tests
 | [docs/format-spec.md](docs/format-spec.md) | Target 3-tier record envelopes, compatibility fingerprints, and HDF5 Lakehouse headers |
 | [docs/adr/0001-narrow-waist-lakehouse-and-three-tier-packs.md](docs/adr/0001-narrow-waist-lakehouse-and-three-tier-packs.md) | ADR 0001: Narrow-waist Lakehouse split and 3-tier Domain Scheme / Workflow Pack hierarchy |
 | [docs/adr/0002-off-cluster-https-hub-and-lock-free-spool.md](docs/adr/0002-off-cluster-https-hub-and-lock-free-spool.md) | ADR 0002: Off-cluster HTTPS Hub, no HPC SQLite, and lock-free compute-node spooling |
+| [docs/adr/0003-postgresql-jsonb-catalog-backend.md](docs/adr/0003-postgresql-jsonb-catalog-backend.md) | ADR 0003: PostgreSQL + JSONB as the primary Lakehouse catalog backend |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, git hooks, design-review sign-off, and PR conventions |
 | [docs/design-review.md](docs/design-review.md) | Pre-commit architectural review checklist and digest trailer format |
 | [docs/TODO.txt](docs/TODO.txt) | Active engineering queue and open external confirmations |

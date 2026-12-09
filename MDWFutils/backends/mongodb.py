@@ -236,6 +236,7 @@ class MongoDBBackend(DatabaseBackend):
                 entry["grid_build"] = doc.get("grid_build", {})
                 entry["tags"] = doc.get("tags", [])
                 entry["default_params"] = doc.get("default_params", {})
+                entry["archives"] = doc.get("archives", [])
             docs.append(entry)
         return docs
 

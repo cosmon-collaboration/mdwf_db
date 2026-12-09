@@ -18,6 +18,9 @@ dependencies = [
 mdwf_db = "MDWFutils.cli:main"
 
 [project.optional-dependencies]
+postgres = [
+    "psycopg[binary]>=3.2",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
@@ -35,6 +38,7 @@ include = ["MDWFutils*"]
 [tool.setuptools.package-data]
 MDWFutils = [
     "templates/**/*.j2",
+    "backends/sql/*.sql",
     "build/grid_sources/*",
     "build/fixtures/*",
 ]
