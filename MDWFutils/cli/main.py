@@ -50,8 +50,7 @@ Ensemble identifiers: use ID (-e 1), path (-e ./path), or current dir (-e .)
                 getattr(args, 'archive_command', None) in ('manifest', 'scrontab') or
                 bool(getattr(args, 'ensemble_dir', None))
             )
-        ) or
-        args.cmd == 'migrate'
+        )
     )
     if not skip_db_check:
         db_conn = get_default_db_connection()

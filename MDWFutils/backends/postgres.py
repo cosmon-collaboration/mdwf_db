@@ -12,19 +12,20 @@ from ..exceptions import (
     EnsembleNotFoundError,
     ValidationError,
 )
-from ..migrate.transform import (
+from ..schemas.validators import EnsembleCreate, PhysicsParams
+from .base import DatabaseBackend
+from .lakehouse import (
     DEFAULT_SITE,
     DEFAULT_WORKSPACE,
     DOMAIN_SCHEME_LATTICE,
     PACK_SCHEMA_COSMON_DWF,
     compute_compatibility_fingerprint,
+    domain_metadata_to_v1_physics_and_configs,
     lakehouse_row_to_v1_ensemble,
     make_artifact_id,
     make_dataset_id,
     v1_physics_to_domain_metadata,
 )
-from ..schemas.validators import EnsembleCreate, PhysicsParams
-from .base import DatabaseBackend
 
 SCHEMA_SQL_PATH = Path(__file__).resolve().parent / "sql" / "lakehouse_schema.sql"
 
@@ -130,18 +131,6 @@ class PostgresBackend(DatabaseBackend):
             )
             archives = list(cur.fetchall())
         return lakehouse_row_to_v1_ensemble(ds_row, locations=locs, archives=archives)
-
-    def _sync_identity_sequences(self, cur) -> None:
-        cur.execute(
-            "SELECT setval(pg_get_serial_sequence('datasets', 'local_number'), "
-            "COALESCE((SELECT MAX(local_number) FROM datasets), 1), "
-            "(SELECT COUNT(*) > 0 FROM datasets))"
-        )
-        cur.execute(
-            "SELECT setval(pg_get_serial_sequence('operations', 'operation_id'), "
-            "COALESCE((SELECT MAX(operation_id) FROM operations), 1), "
-            "(SELECT COUNT(*) > 0 FROM operations))"
-        )
 
     # ------------------------------------------------------------------
     # Ensemble operations (DatabaseBackend interface)
@@ -353,8 +342,6 @@ class PostgresBackend(DatabaseBackend):
 
     @staticmethod
     def _extract_phys_cfgs(domain_meta: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        from ..migrate.transform import domain_metadata_to_v1_physics_and_configs
-
         return domain_metadata_to_v1_physics_and_configs(domain_meta)
 
     def _upsert_archive_row(self, cur, dataset_id: str, rec: dict[str, Any]) -> None:
@@ -895,229 +882,3 @@ class PostgresBackend(DatabaseBackend):
                     (ds_id, measurement_type),
                 )
         return deleted
-
-    # ------------------------------------------------------------------
-    # Transactional idempotent Lakehouse snapshot loader
-    # ------------------------------------------------------------------
-    def load_lakehouse_bundle(self, bundle: dict[str, list[dict[str, Any]]]) -> dict[str, int]:
-        """Idempotently load a transformed Lakehouse bundle inside a single transaction."""
-        self.ensure_indexes()
-        counts: dict[str, int] = {}
-
-        with self.conn.transaction():
-            with self.conn.cursor() as cur:
-                for ds in bundle.get("datasets") or []:
-                    cur.execute(
-                        """
-                        INSERT INTO datasets (
-                            id, workspace, local_number, nickname, primary_directory,
-                            visibility, status, domain_scheme, pack_schema,
-                            compatibility_fingerprint, domain_metadata, extra_metadata, created_at
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (id) DO UPDATE SET
-                            nickname = EXCLUDED.nickname,
-                            primary_directory = EXCLUDED.primary_directory,
-                            status = EXCLUDED.status,
-                            compatibility_fingerprint = EXCLUDED.compatibility_fingerprint,
-                            domain_metadata = EXCLUDED.domain_metadata,
-                            extra_metadata = EXCLUDED.extra_metadata
-                        """,
-                        (
-                            ds["id"],
-                            ds["workspace"],
-                            ds["local_number"],
-                            ds.get("nickname"),
-                            ds.get("primary_directory"),
-                            ds["visibility"],
-                            ds["status"],
-                            ds["domain_scheme"],
-                            ds["pack_schema"],
-                            ds["compatibility_fingerprint"],
-                            self._Jsonb(ds["domain_metadata"]),
-                            self._Jsonb(ds["extra_metadata"]),
-                            ds.get("created_at") or _utc_now(),
-                        ),
-                    )
-                counts["datasets"] = len(bundle.get("datasets") or [])
-
-                for loc in bundle.get("dataset_locations") or []:
-                    cur.execute(
-                        """
-                        INSERT INTO dataset_locations (
-                            dataset_id, location_key, site, tier, root_uri,
-                            present_samples, rng_samples, last_scanned_at, metadata
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (dataset_id, location_key) DO UPDATE SET
-                            root_uri = EXCLUDED.root_uri,
-                            present_samples = EXCLUDED.present_samples,
-                            rng_samples = EXCLUDED.rng_samples,
-                            last_scanned_at = EXCLUDED.last_scanned_at,
-                            metadata = EXCLUDED.metadata
-                        """,
-                        (
-                            loc["dataset_id"],
-                            loc["location_key"],
-                            loc["site"],
-                            loc["tier"],
-                            loc["root_uri"],
-                            self._Jsonb(loc.get("present_samples") or []),
-                            self._Jsonb(loc.get("rng_samples") or []),
-                            loc.get("last_scanned_at"),
-                            self._Jsonb(loc.get("metadata") or {}),
-                        ),
-                    )
-                counts["dataset_locations"] = len(bundle.get("dataset_locations") or [])
-
-                for bld in bundle.get("builds") or []:
-                    cur.execute(
-                        """
-                        INSERT INTO builds (
-                            id, workspace, site, code_family, source_revision, target_arch,
-                            compiled_domain_params, build_fingerprint,
-                            compatible_dataset_fingerprints, executable, dataset_id
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (id) DO UPDATE SET
-                            compiled_domain_params = EXCLUDED.compiled_domain_params,
-                            build_fingerprint = EXCLUDED.build_fingerprint,
-                            compatible_dataset_fingerprints = EXCLUDED.compatible_dataset_fingerprints,
-                            executable = EXCLUDED.executable
-                        """,
-                        (
-                            bld["id"],
-                            bld["workspace"],
-                            bld["site"],
-                            bld["code_family"],
-                            self._Jsonb(bld.get("source_revision") or {}),
-                            bld.get("target_arch"),
-                            self._Jsonb(bld.get("compiled_domain_params") or {}),
-                            bld["build_fingerprint"],
-                            self._Jsonb(bld.get("compatible_dataset_fingerprints") or []),
-                            self._Jsonb(bld.get("executable") or {}),
-                            bld.get("dataset_id"),
-                        ),
-                    )
-                counts["builds"] = len(bundle.get("builds") or [])
-
-                for rec in bundle.get("archives") or []:
-                    self._upsert_archive_row(cur, rec["dataset_id"], rec)
-                counts["archives"] = len(bundle.get("archives") or [])
-
-                for row in bundle.get("ensemble_defaults") or []:
-                    cur.execute(
-                        """
-                        INSERT INTO ensemble_defaults (
-                            dataset_id, command, variant, input_params, job_params, updated_at
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (dataset_id, command, variant) DO UPDATE SET
-                            input_params = EXCLUDED.input_params,
-                            job_params = EXCLUDED.job_params,
-                            updated_at = EXCLUDED.updated_at
-                        """,
-                        (
-                            row["dataset_id"],
-                            row["command"],
-                            row["variant"],
-                            self._Jsonb(row.get("input_params") or {}),
-                            self._Jsonb(row.get("job_params") or {}),
-                            row.get("updated_at") or _utc_now(),
-                        ),
-                    )
-                counts["ensemble_defaults"] = len(bundle.get("ensemble_defaults") or [])
-
-                for op in bundle.get("operations") or []:
-                    cur.execute(
-                        """
-                        INSERT INTO operations (
-                            operation_id, dataset_id, local_number, ensemble_directory,
-                            operation_type, status, slurm_job_id, timing, slurm,
-                            execution, chain, params
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (operation_id) DO UPDATE SET
-                            status = EXCLUDED.status,
-                            slurm_job_id = EXCLUDED.slurm_job_id,
-                            timing = EXCLUDED.timing,
-                            slurm = EXCLUDED.slurm,
-                            execution = EXCLUDED.execution,
-                            chain = EXCLUDED.chain,
-                            params = EXCLUDED.params
-                        """,
-                        (
-                            op["operation_id"],
-                            op["dataset_id"],
-                            op["local_number"],
-                            op.get("ensemble_directory"),
-                            op["operation_type"],
-                            op["status"],
-                            op.get("slurm_job_id"),
-                            self._Jsonb(op.get("timing") or {}),
-                            self._Jsonb(op.get("slurm") or {}),
-                            self._Jsonb(op.get("execution") or {}),
-                            self._Jsonb(op.get("chain") or {}),
-                            self._Jsonb(op.get("params") or {}),
-                        ),
-                    )
-                counts["operations"] = len(bundle.get("operations") or [])
-
-                for art in bundle.get("artifacts") or []:
-                    cur.execute(
-                        """
-                        INSERT INTO artifacts (
-                            id, dataset_id, workspace, artifact_type, variant,
-                            schema_ref, producer_build_id, covered_samples,
-                            inline_scalars, storage_replicas, updated_at
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (dataset_id, artifact_type) DO UPDATE SET
-                            covered_samples = EXCLUDED.covered_samples,
-                            storage_replicas = EXCLUDED.storage_replicas,
-                            updated_at = EXCLUDED.updated_at
-                        """,
-                        (
-                            art["id"],
-                            art["dataset_id"],
-                            art["workspace"],
-                            art["artifact_type"],
-                            self._Jsonb(art.get("variant") or {}),
-                            art.get("schema_ref"),
-                            art.get("producer_build_id"),
-                            self._Jsonb(art.get("covered_samples") or []),
-                            self._Jsonb(art["inline_scalars"]) if art.get("inline_scalars") is not None else None,
-                            self._Jsonb(art.get("storage_replicas") or []),
-                            _utc_now(),
-                        ),
-                    )
-                counts["artifacts"] = len(bundle.get("artifacts") or [])
-
-                for smp in bundle.get("artifact_samples") or []:
-                    cur.execute(
-                        """
-                        INSERT INTO artifact_samples (
-                            dataset_id, artifact_type, sample_key, sample_id,
-                            measured_at, data, metadata
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (dataset_id, artifact_type, sample_key) DO UPDATE SET
-                            measured_at = EXCLUDED.measured_at,
-                            data = EXCLUDED.data,
-                            metadata = EXCLUDED.metadata
-                        """,
-                        (
-                            smp["dataset_id"],
-                            smp["artifact_type"],
-                            smp["sample_key"],
-                            smp["sample_id"],
-                            smp.get("measured_at") or _utc_now(),
-                            self._Jsonb(smp.get("data") or {}),
-                            self._Jsonb(smp.get("metadata") or {}),
-                        ),
-                    )
-                counts["artifact_samples"] = len(bundle.get("artifact_samples") or [])
-
-                self._sync_identity_sequences(cur)
-
-        return counts

@@ -47,6 +47,7 @@ config/*.env
 # Local dev ensemble trees and scratch (use: mdwf_db init-db --base-dir local_test)
 local_test/
 
-# Scratch / one-off test output
+# Scratch / one-off test output and disposable admin scripts
 test_hmc_xml/
+/scripts/oneoff/
 *.log
