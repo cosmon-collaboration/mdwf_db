@@ -4,8 +4,8 @@
 import argparse
 import sys
 
-from ..ensemble_utils import add_ensemble_argument, resolve_ensemble_from_args, get_backend_for_args
-from ..formatting import print_table, format_float, safe_float, safe_int
+from ..ensemble_utils import resolve_ensemble_from_args, get_backend_for_args
+from ..formatting import print_table, safe_float, safe_int
 from ...scanners.meson2pt import make_measurement_type, parse_variant_label, parse_variant_quarks
 from ...jobs.hmc import format_hmc_path_status_value, resolve_hmc_paths, HMC_PATH_STATUS_FIELDS
 
@@ -412,7 +412,7 @@ def _print_ensemble_details(backend, ensemble_id, ensemble):
         if thermalized_config_set:
             print(f"  Total thermalized configs: {len(thermalized_config_set)}")
     else:
-        print(f"  C_therm: UNKNOWN (showing all configs)")
+        print("  C_therm: UNKNOWN (showing all configs)")
         if thermalized_config_set:
             print(f"  Total configs: {len(thermalized_config_set)}")
     print()

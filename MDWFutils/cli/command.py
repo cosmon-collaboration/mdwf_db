@@ -466,7 +466,7 @@ class BaseCommand:
             for line in overrides:
                 print(line, file=sys.stderr)
             print(
-                f"Use --update to persist these changes to defaults.",
+                "Use --update to persist these changes to defaults.",
                 file=sys.stderr,
             )
 

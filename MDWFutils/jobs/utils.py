@@ -126,7 +126,7 @@ def ensure_keys(mapping: dict, keys: Iterable[str]):
         raise ValidationError(f"Missing required parameters: {', '.join(missing)}")
 
 
-def require_all(params: Dict, requirements: Dict[str, str], param_type: str = "job") -> Dict:
+def require_all(params: dict, requirements: dict[str, str], param_type: str = "job") -> dict:
     """Check for multiple required parameters at once.
     
     Args:

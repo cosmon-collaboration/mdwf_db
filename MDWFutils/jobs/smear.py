@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Dict
 
 from MDWFutils.exceptions import ValidationError
@@ -45,8 +44,8 @@ class SmearContextBuilder(ContextBuilder):
                       job_params: Dict, input_params: Dict) -> Dict:
         """Build smear context. Schema params auto-merged."""
         try:
-            L = int(physics["L"])
-            T = int(physics["T"])
+            int(physics["L"])
+            int(physics["T"])
         except KeyError as exc:
             raise ValidationError("Ensemble is missing L/T lattice dimensions") from exc
 

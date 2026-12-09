@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Manage default parameter variants stored in the database."""
 
-import argparse
 import sys
 
 from ..components import ParameterManager

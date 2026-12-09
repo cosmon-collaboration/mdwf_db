@@ -18,7 +18,7 @@ def main():
 
     # Dynamically import every module in cli/commands and call its register()
     pkg = importlib.import_module('MDWFutils.cli.commands')
-    for finder, name, ispkg in pkgutil.iter_modules(pkg.__path__):
+    for _finder, name, _ispkg in pkgutil.iter_modules(pkg.__path__):
         mod = importlib.import_module(f"MDWFutils.cli.commands.{name}")
         # each module must define register(subparsers)
         if hasattr(mod, 'register'):

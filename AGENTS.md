@@ -55,8 +55,7 @@ Important directories:
 
 Runtime expectations:
 
-- Python package metadata lives in `setup.py`.
-- Full runtime dependencies are in `requirements.txt`.
+- Python package metadata and dependencies live in `pyproject.toml` and `uv.lock` (`requirements.txt` and `requirements-dev.txt` are editable shims).
 - The installed console script is `mdwf_db = MDWFutils.cli:main`.
 - The backend is MongoDB only.
 - Most real commands require `MDWF_DB_URL`.

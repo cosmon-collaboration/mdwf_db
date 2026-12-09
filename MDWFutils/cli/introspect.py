@@ -8,7 +8,6 @@ import pkgutil
 from typing import Any, Dict, List
 
 from .command import BaseCommand, resolve_command_schemas
-from ..jobs.schema import ContextParam, _deduplicate_schema
 
 
 def get_command_metadata() -> Dict[str, Any]:
@@ -36,7 +35,7 @@ def get_command_metadata() -> Dict[str, Any]:
     
     # Import and register all commands
     pkg = importlib.import_module('MDWFutils.cli.commands')
-    for finder, name, ispkg in pkgutil.iter_modules(pkg.__path__):
+    for _finder, name, _ispkg in pkgutil.iter_modules(pkg.__path__):
         mod = importlib.import_module(f"MDWFutils.cli.commands.{name}")
         if hasattr(mod, 'register'):
             mod.register(subs)

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Dict
 
 from MDWFutils.exceptions import ValidationError
 
 from .schema import WitGPUContextBuilder, ContextParam, common_wit_gpu_params, DEFAULT_WIT_ENV
 from .utils import compute_kappa
-from .wit import QUARK_KEYS, normalize_quarks, require_quark_overrides
+from .wit import normalize_quarks, require_quark_overrides
 
 DEFAULT_WIT_EXEC = "/global/cfs/cdirs/m2986/cosmon/mdwf/software/install_gpu/wit/bin/Meson"
 

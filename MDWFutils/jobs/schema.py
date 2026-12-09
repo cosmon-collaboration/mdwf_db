@@ -337,6 +337,18 @@ class ContextBuilder(ABC):
         run_dir = job_params.get("run_dir")
         return Path(run_dir).resolve() if run_dir else ensemble_dir
 
+    @abstractmethod
+    def _build_context(
+        self,
+        backend: DatabaseBackend,
+        ensemble_id: int,
+        ensemble: Dict,
+        physics: Dict,
+        job_params: Dict,
+        input_params: Dict,
+    ) -> Dict:
+        """Subclasses implement this to build their specific context."""
+
 
 class WitGPUContextBuilder(ContextBuilder):
     """Base class for WIT GPU job builders with shared setup logic.
@@ -386,55 +398,3 @@ class WitGPUContextBuilder(ContextBuilder):
         ogeom = parse_ogeom(str(ogeom_str))
         lgeom = validate_geometry(L, T, ogeom)
         return L, T, ogeom, lgeom
-
-    @abstractmethod
-    def _build_context(
-        self,
-        backend: DatabaseBackend,
-        ensemble_id: int,
-        ensemble: Dict,
-        physics: Dict,
-        job_params: Dict,
-        input_params: Dict,
-    ) -> Dict:
-        """Subclasses implement this to build their specific context.
-
-        Args:
-            backend: Database backend instance
-            ensemble_id: Ensemble identifier
-            ensemble: Ensemble document dict
-            physics: Physics parameters dict (from ensemble["physics"])
-            job_params: Job parameters dict (empty for input-only builders)
-            input_params: Input parameters dict
-
-        Returns:
-            Context dictionary for template rendering
-        """
-        pass
-
-    def _get_ensemble(self, backend: DatabaseBackend, ensemble_id: int) -> Dict:
-        """Get ensemble document."""
-        from ..exceptions import EnsembleNotFoundError
-
-        ensemble = backend.get_ensemble(ensemble_id)
-        if not ensemble:
-            raise EnsembleNotFoundError(ensemble_id)
-        return ensemble
-
-    def _get_physics(self, ensemble: Dict) -> Dict:
-        """Extract physics parameters from ensemble."""
-        return ensemble.get("physics", {})
-
-    def _resolve_run_dir(self, ensemble: Dict, job_params: Dict) -> Path:
-        """Get run directory from params or ensemble directory.
-
-        Args:
-            ensemble: Ensemble document dict
-            job_params: Job parameters dict
-
-        Returns:
-            Resolved Path to run directory
-        """
-        ensemble_dir = Path(ensemble["directory"]).resolve()
-        run_dir = job_params.get("run_dir")
-        return Path(run_dir).resolve() if run_dir else ensemble_dir

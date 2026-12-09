@@ -8,7 +8,7 @@ from typing import List, Tuple
 
 from ..backends.base import DatabaseBackend
 from ..parsers.base import BaseParser
-from ..scanners.base import BaseScanner, ScanResult
+from ..scanners.base import BaseScanner
 
 
 @dataclass
@@ -66,7 +66,7 @@ class MeasurementIngestor:
         """
         # 1. Handle --clear: delete all existing before scanning
         if clear and not dry_run:
-            deleted = self.backend.delete_measurements(ensemble_id, self.measurement_type)
+            self.backend.delete_measurements(ensemble_id, self.measurement_type)
             # Now all configs are "new"
         
         # 2. Scan for files (returns List[ScanResult])

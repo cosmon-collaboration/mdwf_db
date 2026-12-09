@@ -131,6 +131,13 @@ def test_package_contains_no_shell_command_execution() -> None:
     )
 
 
+def test_single_packaging_and_pytest_config_source_of_truth() -> None:
+    assert (REPO_ROOT / "pyproject.toml").is_file()
+    assert (REPO_ROOT / "uv.lock").is_file()
+    assert not (REPO_ROOT / "setup.py").exists(), "Consolidate package metadata in pyproject.toml instead of setup.py."
+    assert not (REPO_ROOT / "pytest.ini").exists(), "Consolidate pytest config in pyproject.toml instead of pytest.ini."
+
+
 def test_ast_guard_helpers_detect_violations() -> None:
     driver_snippet = "import pymongo\nfrom bson import ObjectId\n"
     assert len(find_driver_import_violations(driver_snippet, "sample.py")) == 2

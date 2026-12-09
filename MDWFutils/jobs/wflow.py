@@ -1,5 +1,4 @@
 from __future__ import annotations
-from pathlib import Path
 from typing import Dict
 from MDWFutils.exceptions import ValidationError
 from .schema import ContextBuilder, ContextParam, common_slurm_params, DEFAULT_CONDA_ENV, DEFAULT_GLU_EXEC, DEFAULT_CONFIG_PREFIX
@@ -47,8 +46,8 @@ class WflowContextBuilder(ContextBuilder):
                       job_params: Dict, input_params: Dict) -> Dict:
         """Create context for the Wilson flow SLURM template."""
         try:
-            L = int(physics["L"])
-            T = int(physics["T"])
+            int(physics["L"])
+            int(physics["T"])
         except KeyError as exc:
             raise ValidationError("Ensemble is missing L/T lattice dimensions") from exc
 

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from pathlib import Path
 from typing import Dict
 from MDWFutils.exceptions import ValidationError
 from .schema import WitGPUContextBuilder, ContextParam, common_wit_gpu_params, DEFAULT_WIT_ENV

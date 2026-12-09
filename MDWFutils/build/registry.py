@@ -8,7 +8,8 @@ from functools import lru_cache
 from importlib import import_module
 from typing import Dict, Type
 
-from .schema import BuildContextBuilder, _deduplicate_schema
+from ..jobs.schema import _deduplicate_schema
+from .schema import BuildContextBuilder
 
 
 _SKIP_MODULES = {"registry", "schema", "__init__", "grid_catalog", "validate_grid_build", "action", "site", "operations", "params"}

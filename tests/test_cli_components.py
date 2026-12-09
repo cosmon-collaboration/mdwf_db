@@ -5,7 +5,6 @@ import pytest
 from MDWFutils.cli.components import ParameterManager
 from MDWFutils.exceptions import EnsembleNotFoundError
 
-from tests.conftest import FakeBackend, make_ensemble
 
 
 def test_parameter_manager_parse_and_merge():
