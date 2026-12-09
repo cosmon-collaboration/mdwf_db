@@ -1,0 +1,15 @@
+# Perlmutter scrontab template for periodic MDWF archive planning and status checks.
+# Edit with: scrontab -e
+# Prerequisite: keep ~/.netrc fresh for non-interactive 'hsi' access and export MDWF_DB_URL in your wrapper script.
+#
+#SCRON -q cron
+#SCRON -C cron
+#SCRON -A {{ account }}
+#SCRON -t {{ time_limit }}
+#SCRON -o {{ log_file }}
+#SCRON --open-mode=append
+{% if ensemble %}
+{{ schedule }} mdwf_db archive status -e {{ ensemble }} && mdwf_db archive plan -e {{ ensemble }}
+{% else %}
+{{ schedule }} mdwf_db archive status
+{% endif %}
