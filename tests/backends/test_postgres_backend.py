@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import math
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from MDWFutils.backends import get_backend
@@ -14,9 +17,11 @@ from MDWFutils.backends.lakehouse import (
     domain_metadata_to_v1_physics_and_configs,
     lakehouse_row_to_v1_ensemble,
     make_dataset_id,
+    sanitize_for_jsonb,
     v1_physics_to_domain_metadata,
 )
 from MDWFutils.backends.postgres import SCHEMA_SQL_PATH
+from MDWFutils.cli.writers import prepare_gauge_obs_data
 from MDWFutils.exceptions import DatabaseConnectionError
 from tests.conftest import make_physics
 
@@ -112,3 +117,23 @@ def test_backend_factory_routes_postgres_and_rejects_sqlite() -> None:
     with patch("MDWFutils.backends.postgres._import_psycopg", side_effect=DatabaseConnectionError("psycopg missing")):
         with pytest.raises(DatabaseConnectionError, match="psycopg missing"):
             get_backend("postgresql://mdwf:secret@127.0.0.1:5432/mdwf_lakehouse")
+
+
+def test_sanitize_for_jsonb_strips_nan_and_inf_for_strict_json() -> None:
+    payload = {
+        "plaq": 0.612,
+        "sqrt_t0_clov": float("nan"),
+        "nested": [1.0, float("inf"), float("-inf"), {"x": float("nan")}],
+    }
+    clean = sanitize_for_jsonb(payload)
+    assert clean == {"plaq": 0.612, "sqrt_t0_clov": None, "nested": [1.0, None, None, {"x": None}]}
+    # Must serialize cleanly under strict RFC 8259 (allow_nan=False)
+    serialized = json.dumps(clean, allow_nan=False)
+    assert "NaN" not in serialized
+
+    prepared = prepare_gauge_obs_data(
+        [{"config_number": 4, "data": {"plaq": 0.612, "sqrt_t0_clov": None}}],
+        fields={"plaq", "sqrt_t0_clov"},
+    )
+    assert prepared["plaq"] == [0.612]
+    assert math.isnan(prepared["sqrt_t0_clov"][0]) and np.isnan(prepared["sqrt_t0_clov"][0])

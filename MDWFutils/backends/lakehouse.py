@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from typing import Any
 
@@ -12,6 +13,19 @@ DEFAULT_WORKSPACE = "cosmon"
 DEFAULT_SITE = "perlmutter"
 DOMAIN_SCHEME_LATTICE = "lattice@1.0"
 PACK_SCHEMA_COSMON_DWF = "lattice.cosmon_dwf@1.0"
+
+
+def sanitize_for_jsonb(value: Any) -> Any:
+    """Recursively convert non-finite floats (NaN, +/-Inf) to None for strict RFC 8259 JSONB."""
+    if isinstance(value, float):
+        return None if (math.isnan(value) or math.isinf(value)) else value
+    if isinstance(value, dict):
+        return {k: sanitize_for_jsonb(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [sanitize_for_jsonb(v) for v in value]
+    if isinstance(value, tuple):
+        return [sanitize_for_jsonb(v) for v in value]
+    return value
 
 
 def _canonicalize_value(value: Any) -> Any:
