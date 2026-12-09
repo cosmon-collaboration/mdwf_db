@@ -24,6 +24,7 @@ from .lakehouse import (
     lakehouse_row_to_v1_ensemble,
     make_artifact_id,
     make_dataset_id,
+    sanitize_for_jsonb,
     v1_physics_to_domain_metadata,
 )
 
@@ -78,7 +79,7 @@ class PostgresBackend(DatabaseBackend):
         psycopg, dict_row, Jsonb = _import_psycopg()
         self._psycopg = psycopg
         self._dict_row = dict_row
-        self._Jsonb = Jsonb
+        self._raw_Jsonb = Jsonb
 
         try:
             self.conn = psycopg.connect(connection_string, row_factory=dict_row)
@@ -90,6 +91,9 @@ class PostgresBackend(DatabaseBackend):
             self.validate_connection()
         if ensure_indexes:
             self.ensure_indexes()
+
+    def _Jsonb(self, value: Any):
+        return self._raw_Jsonb(sanitize_for_jsonb(value))
 
     def close(self) -> None:
         if getattr(self, "conn", None) is not None and not self.conn.closed:

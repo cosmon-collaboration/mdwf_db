@@ -581,7 +581,8 @@ def prepare_gauge_obs_data(
         data = m.get('data', {})
         for field in fields:
             if field in GAUGE_OBS_FIELDS:
-                result[field].append(data.get(field, np.nan))
+                val = data.get(field)
+                result[field].append(np.nan if val is None else val)
     
     return result
 
