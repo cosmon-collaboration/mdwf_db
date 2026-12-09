@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+STAGED_FILES=()
+while IFS= read -r -d '' path; do
+    STAGED_FILES+=("$path")
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [ "${#STAGED_FILES[@]}" -eq 0 ]; then
+    exit 0
+fi
+
+# 1. Block accidental staging of credential files (allow *.env.template / *.env.example).
+SECRET_VIOLATIONS=()
+for path in "${STAGED_FILES[@]}"; do
+    case "$path" in
+        *.env.template|*.env.example)
+            continue
+            ;;
+        .env|.env.*|*/.env|*/.env.*|config/*.env|*/config/*.env)
+            SECRET_VIOLATIONS+=("$path")
+            ;;
+    esac
+done
+
+if [ "${#SECRET_VIOLATIONS[@]}" -gt 0 ]; then
+    echo "pre-commit rejected: credential file(s) staged for commit:" >&2
+    printf '  %s\n' "${SECRET_VIOLATIONS[@]}" >&2
+    echo "Unstage them with: git reset HEAD -- ${SECRET_VIOLATIONS[*]}" >&2
+    exit 1
+fi
+
+# 2. Run ruff on staged Python files in MDWFutils/ or tests/.
+STAGED_PY=()
+RUN_BOUNDARY_TESTS=0
+for path in "${STAGED_FILES[@]}"; do
+    case "$path" in
+        MDWFutils/*.py|tests/*.py)
+            STAGED_PY+=("$path")
+            RUN_BOUNDARY_TESTS=1
+            ;;
+        .gitignore|.githooks/*|.agents/*|AGENTS.md|CONTRIBUTING.md|GLOSSARY.md|README.md|docs/*)
+            RUN_BOUNDARY_TESTS=1
+            ;;
+    esac
+done
+
+if [ "${#STAGED_PY[@]}" -gt 0 ]; then
+    if [ -x "$REPO_ROOT/.venv/bin/ruff" ]; then
+        "$REPO_ROOT/.venv/bin/ruff" check "${STAGED_PY[@]}"
+    elif command -v ruff >/dev/null 2>&1; then
+        ruff check "${STAGED_PY[@]}"
+    elif command -v uv >/dev/null 2>&1; then
+        uv run --offline --no-sync ruff check "${STAGED_PY[@]}"
+    else
+        echo "pre-commit warning: ruff not found; skipping staged lint check." >&2
+    fi
+fi
+
+# 3. Run fast architecture and governance boundary tests when relevant files change.
+if [ "$RUN_BOUNDARY_TESTS" -eq 1 ] && [ -f "$REPO_ROOT/tests/test_architecture_boundaries.py" ]; then
+    if [ -x "$REPO_ROOT/.venv/bin/pytest" ]; then
+        PYTHONPYCACHEPREFIX=/tmp/mdwf_pyc "$REPO_ROOT/.venv/bin/pytest" -q tests/test_architecture_boundaries.py
+    elif command -v pytest >/dev/null 2>&1; then
+        PYTHONPYCACHEPREFIX=/tmp/mdwf_pyc pytest -q tests/test_architecture_boundaries.py
+    elif command -v uv >/dev/null 2>&1; then
+        PYTHONPYCACHEPREFIX=/tmp/mdwf_pyc uv run --offline --no-sync pytest -q tests/test_architecture_boundaries.py
+    else
+        echo "pre-commit warning: pytest not found; skipping architecture boundary tests." >&2
+    fi
+fi

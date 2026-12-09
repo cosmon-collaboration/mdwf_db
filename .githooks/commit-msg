@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Verify Design-Signed-Off-By trailer against docs/design-review.md SHA-256 digest."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+CHECKLIST_REL_PATH = Path("docs/design-review.md")
+EXEMPT_SUBJECT_PREFIXES = ("Merge ", "fixup! ", "squash! ", "amend! ")
+TRAILER_PATTERN = re.compile(
+    r"^Design-Signed-Off-By:\s+\S.*?\(([0-9a-f]{12})\)\s*$"
+)
+SCISSORS_LINE = "# ------------------------ >8 ------------------------"
+
+
+def _repo_root() -> Path:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        return Path(proc.stdout.strip())
+    return Path(__file__).resolve().parents[1]
+
+
+def _checklist_digest(repo_root: Path) -> str:
+    checklist_path = repo_root / CHECKLIST_REL_PATH
+    if not checklist_path.is_file():
+        raise FileNotFoundError(f"Missing checklist file: {checklist_path}")
+    return hashlib.sha256(checklist_path.read_bytes()).hexdigest()[:12]
+
+
+def _effective_lines(raw_message: str) -> list[str]:
+    lines: list[str] = []
+    for line in raw_message.splitlines():
+        if line.strip() == SCISSORS_LINE:
+            break
+        if line.startswith("#"):
+            continue
+        lines.append(line)
+    return lines
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2:
+        print("usage: commit-msg <commit-msg-file>", file=sys.stderr)
+        return 2
+
+    msg_path = Path(argv[1])
+    raw_message = msg_path.read_text(encoding="utf-8")
+    lines = _effective_lines(raw_message)
+
+    subject = next((line.strip() for line in lines if line.strip()), "")
+    if subject.startswith(EXEMPT_SUBJECT_PREFIXES):
+        return 0
+
+    repo_root = _repo_root()
+    try:
+        expected = _checklist_digest(repo_root)
+    except FileNotFoundError as exc:
+        print(f"commit-msg hook error: {exc}", file=sys.stderr)
+        return 1
+
+    found_digests = [
+        match.group(1)
+        for line in lines
+        if (match := TRAILER_PATTERN.match(line)) is not None
+    ]
+
+    if expected in found_digests:
+        return 0
+
+    if found_digests:
+        print(
+            "commit-msg rejected: stale Design-Signed-Off-By digest "
+            f"({', '.join(found_digests)} != {expected}).",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            "commit-msg rejected: missing Design-Signed-Off-By trailer.",
+            file=sys.stderr,
+        )
+
+    print(
+        f"Review {CHECKLIST_REL_PATH} and add this trailer to your commit message:",
+        file=sys.stderr,
+    )
+    print(f"  Design-Signed-Off-By: <your-name> ({expected})", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
