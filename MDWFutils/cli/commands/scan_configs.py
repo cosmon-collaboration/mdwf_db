@@ -107,7 +107,7 @@ def do_scan(args):
                     configurations=updated_cfg,
                 )
                 updated += 1
-                print(f"    [updated in database]")
+                print("    [updated in database]")
         else:
             print("  Configurations: none found")
         

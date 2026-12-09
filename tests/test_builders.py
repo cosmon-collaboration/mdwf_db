@@ -3,7 +3,6 @@
 from MDWFutils.cli.components import ScriptGenerator
 from MDWFutils.jobs.meson2pt import Meson2ptContextBuilder
 from MDWFutils.jobs.mres import MresContextBuilder
-from MDWFutils.jobs.wit import WitContextBuilder
 from MDWFutils.templates.loader import TemplateLoader
 from MDWFutils.templates.renderer import TemplateRenderer
 

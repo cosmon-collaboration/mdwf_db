@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ..jobs.schema import ContextParam, _deduplicate_schema
+from ..jobs.schema import ContextParam
 from ..backends.base import DatabaseBackend
 from .site import SiteProfile, resolve_site_profile
 

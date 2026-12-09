@@ -14,7 +14,7 @@ Work proceeds in small, unit-tested commits across three sequential PRs:
 
 - **PR 1A (`chore/repo-harness` — in progress):**
   - [x] Commit 1: Fix `.gitignore` (`/build/`, `/dist/`, `AGENTS.md`) and add `tests/test_architecture_boundaries.py` (`pymongo` adapter isolation, no `shell=True`/`os.system`, gitignore regression checks).
-  - [ ] Commit 2: Consolidate packaging on `pyproject.toml` + `uv.lock` (remove out-of-sync `setup.py` and duplicate `pytest.ini`, convert `requirements.txt` and `requirements-dev.txt` to `-e .` / `-e .[dev]` shims, configure targeted `ruff` lint rules `E9, F, B, S602`, and fix any uncovered lint defects).
+  - [x] Commit 2: Consolidate packaging on `pyproject.toml` + `uv.lock` (remove out-of-sync `setup.py` and duplicate `pytest.ini`, convert `requirements.txt` and `requirements-dev.txt` to `-e .` / `-e .[dev]` shims, configure targeted `ruff` lint rules `E9, F, B, S602`, and fix any uncovered lint defects).
   - [ ] Commit 3: Add `.github/workflows/ci.yml` running `uv run ruff check MDWFutils tests` and `uv run pytest -q`.
 - **PR 1B (`docs/agent-governance`):**
   - [ ] Commit 1: Add `.agents/skills/repo-prose/SKILL.md` (self-contained technical prose standard: present-state specs, explicit *designed, not yet implemented* markers, no lifecycle labels as technical identifiers).

@@ -124,4 +124,4 @@ class MresParser(BaseParser):
             
             return correlators
         except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            raise ValueError(f"Failed to run creader on {file_path}: {e}")
+            raise ValueError(f"Failed to run creader on {file_path}: {e}") from e

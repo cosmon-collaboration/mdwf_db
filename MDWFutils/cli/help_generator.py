@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Dict, List
 
 from ..exceptions import ValidationError
-from ..jobs.schema import ContextParam, collapse_schema_aliases, param_value, resolve_param_aliases
+from ..jobs.schema import ContextParam, param_value, resolve_param_aliases
 
 
 class HelpGenerator:

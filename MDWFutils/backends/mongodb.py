@@ -171,7 +171,7 @@ class MongoDBBackend(DatabaseBackend):
             if "nickname" in err_msg:
                 raise ValidationError(f"Ensemble nickname already exists: {kwargs.get('nickname')}") from exc
             if "ensemble_id" in err_msg:
-                raise ValidationError(f"Ensemble ID collision occurred. Database consistency issue.") from exc
+                raise ValidationError("Ensemble ID collision occurred. Database consistency issue.") from exc
             raise ValidationError(f"Ensemble already exists: {resolved_dir}") from exc
 
         return next_id

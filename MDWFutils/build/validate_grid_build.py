@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List
 
 from ..exceptions import ValidationError
 from .grid_catalog import BETA_LINES, eofa_hs_masses

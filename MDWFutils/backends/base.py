@@ -14,12 +14,15 @@ class DatabaseBackend(ABC):
 
     def close(self) -> None:
         """Release backend resources."""
+        return None
 
     def validate_connection(self) -> None:
         """Verify backend connectivity."""
+        return None
 
     def ensure_indexes(self) -> None:
         """Ensure backend indexes or schema setup exist."""
+        return None
 
     # ------------------------------------------------------------------
     # Ensemble operations

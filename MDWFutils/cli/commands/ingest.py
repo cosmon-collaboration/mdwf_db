@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from ...ingest import IngestResult, MeasurementIngestor
+from ...ingest import MeasurementIngestor
 from ...parsers.gauge_obs import GaugeObsParser
 from ...parsers.meson2pt import Meson2ptParser
 from ...parsers.mres import MresParser

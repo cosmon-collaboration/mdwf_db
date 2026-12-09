@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Move a TUNING ensemble to PRODUCTION status and directory."""
 
-import argparse
 import shutil
 from pathlib import Path
 from getpass import getuser

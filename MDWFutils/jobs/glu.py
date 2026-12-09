@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict
 
 from .schema import ContextBuilder, ContextParam
 from .utils import ensure_keys

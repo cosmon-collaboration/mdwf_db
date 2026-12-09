@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Initialize directories and verify database connectivity."""
 
-import argparse
 from pathlib import Path
 
 from ..runtime import load_default_backend
