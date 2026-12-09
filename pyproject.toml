@@ -2,6 +2,7 @@
 name = "MDWFutils"
 version = "1.0"
 description = "Database utilities for managing Domain Wall Fermion ensembles and operations"
+license = {text = "BSD-3-Clause"}
 requires-python = ">=3.12"
 
 dependencies = [

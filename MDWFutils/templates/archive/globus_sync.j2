@@ -1,0 +1,33 @@
+#!/bin/bash
+#SBATCH --qos=xfer
+#SBATCH -C cron
+#SBATCH -A {{ account }}
+#SBATCH --time={{ time_limit }}
+#SBATCH --mem={{ mem }}
+#SBATCH --licenses={{ licenses }}
+#SBATCH -J {{ job_name }}
+#SBATCH --output={{ log_dir }}/%j.sync.log
+
+set -euo pipefail
+
+ENSEMBLE_DIR="{{ ensemble_dir }}"
+DEST_ROOT="{{ destination_root }}"
+
+mkdir -p "$DEST_ROOT" "{{ log_dir }}"
+
+echo "=== MDWF Globus/CFS Mirror Sync ==="
+echo "Plan:        {{ plan_id }}"
+echo "Ensemble:    {{ ensemble_label }} ($ENSEMBLE_DIR)"
+echo "Destination: $DEST_ROOT"
+echo "Started:     $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+{% for unit in units %}
+echo ""
+echo "--- Sync stream: {{ unit.stream }} ({{ unit.file_count }} files) ---"
+rsync -av --checksum --chmod=Dg+rws,Fg+r \
+    --files-from="{{ unit.filelist_path }}" \
+    "$ENSEMBLE_DIR/" "$DEST_ROOT/"
+{% endfor %}
+
+echo ""
+echo "Mirror sync {{ plan_id }} completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)"

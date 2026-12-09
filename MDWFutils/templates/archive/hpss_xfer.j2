@@ -1,0 +1,114 @@
+#!/bin/bash
+#SBATCH --qos=xfer
+#SBATCH -C cron
+#SBATCH -A {{ account }}
+#SBATCH --time={{ time_limit }}
+#SBATCH --mem={{ mem }}
+#SBATCH --licenses={{ licenses }}
+#SBATCH -J {{ job_name }}
+#SBATCH --output={{ log_dir }}/%j.archive.log
+
+set -euo pipefail
+
+ENSEMBLE_DIR="{{ ensemble_dir }}"
+PLAN_JSON="{{ plan_json_path }}"
+HPSS_DEST="{{ destination_root }}"
+HPSS_GROUP="{{ hpss_group }}"
+STAGING_DIR="{{ staging_dir }}"
+MANIFEST_DIR="$ENSEMBLE_DIR/archive/manifests"
+
+mkdir -p "$STAGING_DIR" "$MANIFEST_DIR" "{{ log_dir }}"
+
+echo "=== MDWF HPSS Archive ({{ strategy }}) ==="
+echo "Plan:        {{ plan_id }}"
+echo "Ensemble:    {{ ensemble_label }} ($ENSEMBLE_DIR)"
+echo "HPSS dest:   $HPSS_DEST"
+echo "Staging dir: $STAGING_DIR"
+echo "Started:     $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# Fail fast if HPSS credentials (~/.netrc) are missing or expired.
+if ! hsi -q "pwd" >/dev/null 2>&1; then
+    echo "ERROR: Non-interactive 'hsi' preflight failed. Refresh ~/.netrc on a login node by running 'hsi -q pwd'." >&2
+    exit 1
+fi
+
+# Ensure remote HPSS root exists with group access.
+hsi -q "mkdir -p $HPSS_DEST; chgrp $HPSS_GROUP $HPSS_DEST; chmod g+rwX $HPSS_DEST"
+
+{% if record_to_db %}
+if command -v mdwf_db >/dev/null 2>&1 && [ -n "${MDWF_DB_URL:-}" ]; then
+    mdwf_db update -e {{ ensemble_id }} -o archive -s RUNNING \
+        -p "slurm_job_id=${SLURM_JOB_ID:-manual} strategy={{ strategy }} plan_id={{ plan_id }}" || true
+fi
+{% endif %}
+
+{% for unit in units %}
+echo ""
+echo "--- Unit {{ loop.index }}/{{ units | length }}: {{ unit.unit_id }} ({{ unit.mode }}, {{ unit.file_count }} files) ---"
+HPSS_STREAM_DIR="{{ unit.hpss_stream_dir }}"
+HPSS_ARTIFACT="$HPSS_STREAM_DIR/{{ unit.artifact_name }}"
+HPSS_MANIFEST="$HPSS_STREAM_DIR/{{ unit.manifest_name }}"
+LOCAL_MANIFEST="$MANIFEST_DIR/{{ unit.manifest_name }}"
+
+hsi -q "mkdir -p $HPSS_STREAM_DIR; chgrp $HPSS_GROUP $HPSS_STREAM_DIR; chmod g+rwX $HPSS_STREAM_DIR"
+
+{% if unit.mode == "tar" %}
+LOCAL_ARTIFACT="$STAGING_DIR/{{ unit.artifact_name }}"
+echo "Creating tar archive: $LOCAL_ARTIFACT"
+tar -C "$ENSEMBLE_DIR" -cf "$LOCAL_ARTIFACT" -T "{{ unit.filelist_path }}"
+{% else %}
+LOCAL_ARTIFACT="$ENSEMBLE_DIR/{{ unit.source_rel_path }}"
+echo "Direct transfer source: $LOCAL_ARTIFACT"
+{% endif %}
+
+mdwf_db archive manifest \
+    --plan "$PLAN_JSON" \
+    --unit "{{ unit.unit_id }}" \
+    --artifact "$LOCAL_ARTIFACT" \
+    --hpss-path "$HPSS_ARTIFACT" \
+    --output "$LOCAL_MANIFEST"
+
+echo "Uploading artifact to $HPSS_ARTIFACT"
+hsi -q "cput $LOCAL_ARTIFACT : $HPSS_ARTIFACT"
+hsi -q "chgrp $HPSS_GROUP $HPSS_ARTIFACT; chmod g+r $HPSS_ARTIFACT"
+
+{% if hsi_hash %}
+echo "Creating and verifying HPSS-side checksum on $HPSS_ARTIFACT"
+hsi -q "hashcreate -H sha256 $HPSS_ARTIFACT"
+hsi -q "hashverify $HPSS_ARTIFACT"
+{% endif %}
+
+# Verify remote HPSS file size matches local artifact size before cleanup.
+LOCAL_BYTES=$(stat -c '%s' "$LOCAL_ARTIFACT")
+REMOTE_LS=$(hsi -q "ls -l $HPSS_ARTIFACT" 2>&1)
+echo "$REMOTE_LS"
+if ! echo "$REMOTE_LS" | grep -qE "(^|[[:space:]])${LOCAL_BYTES}([[:space:]]|$)"; then
+    echo "ERROR: Remote HPSS size check failed for $HPSS_ARTIFACT (expected $LOCAL_BYTES bytes)." >&2
+    exit 1
+fi
+
+echo "Uploading manifest to $HPSS_MANIFEST"
+hsi -q "cput $LOCAL_MANIFEST : $HPSS_MANIFEST"
+hsi -q "chgrp $HPSS_GROUP $HPSS_MANIFEST; chmod g+r $HPSS_MANIFEST"
+
+{% if record_to_db %}
+if command -v mdwf_db >/dev/null 2>&1 && [ -n "${MDWF_DB_URL:-}" ]; then
+    mdwf_db archive record -e {{ ensemble_id }} --manifest "$LOCAL_MANIFEST" || true
+fi
+{% endif %}
+
+{% if unit.mode == "tar" %}
+echo "Cleaning up verified staging tar: $LOCAL_ARTIFACT"
+rm -f "$LOCAL_ARTIFACT"
+{% endif %}
+{% endfor %}
+
+{% if record_to_db %}
+if command -v mdwf_db >/dev/null 2>&1 && [ -n "${MDWF_DB_URL:-}" ]; then
+    mdwf_db update -e {{ ensemble_id }} -o archive -s COMPLETED \
+        -p "slurm_job_id=${SLURM_JOB_ID:-manual} strategy={{ strategy }} plan_id={{ plan_id }}" || true
+fi
+{% endif %}
+
+echo ""
+echo "Archive plan {{ plan_id }} completed at $(date -u +%Y-%m-%dT%H:%M:%SZ)"

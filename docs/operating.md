@@ -63,6 +63,18 @@ Script generators and scanners operate on ensemble-owned subdirectories:
    ```
    `mdwf_db build` only renders scripts and C++ sources. Generated scripts require `MDWF_DB_URL` and `mdwf_db` on `PATH` when run on a Perlmutter login node so build operations log to MongoDB. Grid builds expect the Grid source tree under `$MDWF_SOFTWARE_ROOT/source/Grid/` and GMP/MPFR under `$MDWF_SOFTWARE_ROOT/install/`.
 
+5. **HPSS and Globus archiving (`mdwf_db archive`):**
+   ```bash
+   mdwf_db archive status
+   mdwf_db archive plan -e <ensemble>
+   mdwf_db archive script -e <ensemble> --dry-run
+   mdwf_db archive script -e <ensemble> -A m2986
+   mdwf_db archive scrontab -A m2986
+   ```
+   `mdwf_db archive script` is generate-only and writes an executable Perlmutter `-q xfer` Slurm script (`--qos=xfer`, `-C cron`, no `-N`), JSON plan, and per-unit file lists under `<ensemble_dir>/archive/`.
+   By default (`--strategy auto`), it chunks `cnfg`, `cnfg/rng`, and measurement directories into separate ~200 GiB `.tar` archives on `$PSCRATCH/mdwf_archive/` (`staged_tar_hsi`), switches `cnfg` to direct `hsi cput` (`direct_hsi`) when single configs exceed 50 GiB, excludes derived smeared directories (`cnfg_STOUT*`) unless `--include-derived` is passed, uploads SHA-256 manifests alongside every artifact, records verified units in MongoDB via `mdwf_db archive record`, and removes `$PSCRATCH` staging tars only after remote HPSS size verification succeeds.
+   Keep `~/.netrc` fresh (by running `hsi -q "pwd"` on a login node) before submitting `-q xfer` archive jobs or enabling periodic `scrontab` checks.
+
 ### 1.4 Operational Guardrails
 
 - Confirm the target ensemble and database before running mutating commands (`ingest --clear`, `remove-ensemble`, `clear-history`, `update`).
@@ -88,10 +100,7 @@ This section defines the planned operating structure for Phases 2 and 3 (see [co
 - Mid-job and `exit_trap` hooks attempt a short-timeout HTTPS `POST` to the Hub. On failure or offline compute nodes, the CLI writes one immutable JSON [Spool Event](../GLOSSARY.md) per update into `<dataset_dir>/.mdwf_spool/<utc_iso>_<scheduler_job_id>_<seq>.json` using atomic `write` + `rename`.
 - Subsequent login-node CLI runs or Perlmutter `scrontab` jobs replay spooled files idempotently in timestamp order and prune acknowledged events.
 
-### 2.3 `htar`-Independent HPSS & Globus Archival *(Designed, Not Yet Implemented)*
+### 2.3 Target HPSS & Globus Enhancements *(Designed, Not Yet Implemented)*
 
-- `mdwf_db archive` selects a strategy per site and storage tier:
-  1. `staged_tar_hsi`: Stages coarse gauge configurations, RNG checkpoints (`cnfg/rng/ckpoint_EODWF_rng.*`), and measurement directories into 100 GB to 1 TB POSIX `.tar` archives with `SHA256` manifests on `$PSCRATCH`, then transfers with `hsi cput`.
-  2. `direct_hsi`: Streams large fine-lattice configurations directly with checksummed `hsi cput` while bundling small companion `rng/` files in `.tar` archives.
-  3. `globus_sync` / `rsync_mirror`: Mirrors published ensembles and `.h5` Lakehouse packs to Globus sharing endpoints (such as `/global/cfs/cdirs/gc_arxiv/...`) or peer HPC sites.
-- Before Phase 2 archival deployment, verify `hsi` checksum helpers and `htar` status on Perlmutter `xfer`/`cron` nodes (tracked in [TODO.txt](TODO.txt)).
+- Phase 2A `mdwf_db archive` (`staged_tar_hsi`, `direct_hsi`, `globus_sync`, `scrontab`) is implemented for present MongoDB v1 usage (see §1.3).
+- Phase 3 will move archive records into the dedicated Layer 0 `archives` collection/table behind the LBL Lakehouse Hub and add lock-free `.mdwf_spool/` replay for `xfer` transfer jobs when the Hub is offline.

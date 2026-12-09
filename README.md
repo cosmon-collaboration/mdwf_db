@@ -62,4 +62,5 @@ Unit tests run offline using `FakeBackend` and temporary directories (see [tests
 
 ## License
 
-Open-source license selection (`BSD-3-Clause` vs. `Apache-2.0`) and institutional copyright attribution are pending confirmation (tracked in [docs/TODO.txt](docs/TODO.txt)).
+Licensed under the BSD 3-Clause License (declared in [pyproject.toml](pyproject.toml)).
+The repository remains private pending institutional open-source release approval at LBL (tracked in [docs/TODO.txt](docs/TODO.txt)).
