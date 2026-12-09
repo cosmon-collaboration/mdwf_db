@@ -236,6 +236,7 @@ class MongoDBBackend(DatabaseBackend):
                 entry["grid_build"] = doc.get("grid_build", {})
                 entry["tags"] = doc.get("tags", [])
                 entry["default_params"] = doc.get("default_params", {})
+                entry["archives"] = doc.get("archives", [])
             docs.append(entry)
         return docs
 
@@ -587,3 +588,45 @@ class MongoDBBackend(DatabaseBackend):
         }
         result = self.measurements.delete_many(query)
         return result.deleted_count
+
+    # ------------------------------------------------------------------
+    # Read-only snapshot export (for PostgreSQL migration)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _json_safe(value):
+        if isinstance(value, datetime):
+            return value.isoformat() + ("Z" if value.tzinfo is None else "")
+        if isinstance(value, dict):
+            return {k: MongoDBBackend._json_safe(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [MongoDBBackend._json_safe(v) for v in value]
+        if hasattr(value, "__class__") and value.__class__.__name__ == "ObjectId":
+            return str(value)
+        return value
+
+    def export_v1_snapshot(self) -> Dict[str, List[Dict]]:
+        """Read all v1 collections into JSON-serializable lists (strictly read-only)."""
+        def _dump(coll, sort_spec):
+            rows = []
+            for raw in coll.find({}).sort(sort_spec):
+                doc = self._json_safe(raw)
+                doc.pop("_id", None)
+                rows.append(doc)
+            return rows
+
+        return {
+            "ensembles": _dump(self.ensembles, [("ensemble_id", ASCENDING)]),
+            "ensemble_defaults": _dump(
+                self.ensemble_defaults,
+                [("ensemble_id", ASCENDING), ("command", ASCENDING), ("variant", ASCENDING)],
+            ),
+            "operations": _dump(self.operations, [("operation_id", ASCENDING)]),
+            "measurements": _dump(
+                self.measurements,
+                [
+                    ("ensemble_id", ASCENDING),
+                    ("measurement_type", ASCENDING),
+                    ("config_number", ASCENDING),
+                ],
+            ),
+        }

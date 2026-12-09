@@ -1,0 +1,28 @@
+version: "3.8"
+
+# Minimal PostgreSQL 16 service for off-cluster Lakehouse catalog testing (e.g. nsd-ac).
+# Bound strictly to 127.0.0.1 so PostgreSQL is never exposed directly to the network.
+#
+# Usage:
+#   export POSTGRES_PASSWORD="<strong-random-password>"
+#   export LAKEHOUSE_DATA_DIR="/srv/lakehouse/pgdata"   # e.g. mounted /dev/sdb (220 GB)
+#   docker-compose -f deploy/docker-compose.postgres.yml up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mdwf-lakehouse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mdwf_lakehouse}
+      POSTGRES_USER: ${POSTGRES_USER:-mdwf}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ${LAKEHOUSE_DATA_DIR:-./local_test/pgdata}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mdwf} -d ${POSTGRES_DB:-mdwf_lakehouse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
