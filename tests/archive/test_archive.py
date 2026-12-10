@@ -145,7 +145,8 @@ def test_rendered_scripts_pass_bash_syntax_and_perlmutter_xfer_rules(tmp_path: P
     if strategy in ("staged_tar_hsi", "direct_hsi"):
         assert 'hsi -q "pwd"' in script_text
         assert "chgrp $HPSS_GROUP /nersc/projects/cosmon/mdwf/ENSEMBLES" in script_text
-        assert "chgrp $HPSS_GROUP" in script_text
+        assert 'hsi -q "mkdir -p $HPSS_STREAM_DIR"' in script_text
+        assert 'hsi -q "chgrp $HPSS_GROUP $HPSS_STREAM_DIR; chmod g+rwX $HPSS_STREAM_DIR" 2>/dev/null || true' in script_text
         assert "cput $LOCAL_ARTIFACT : $HPSS_ARTIFACT" in script_text
     if strategy == "staged_tar_hsi":
         assert "hashcreate -H sha256" in script_text

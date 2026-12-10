@@ -35,7 +35,7 @@ fi
 # Ensure remote HPSS root and newly created parent directories have group access.
 hsi -q "mkdir -p $HPSS_DEST"
 {% for parent_dir in hpss_parent_dirs %}
-hsi -q "chgrp $HPSS_GROUP {{ parent_dir }}; chmod g+rwX {{ parent_dir }}" || true
+hsi -q "chgrp $HPSS_GROUP {{ parent_dir }}; chmod g+rwX {{ parent_dir }}" 2>/dev/null || true
 {% endfor %}
 
 {% if record_to_db %}
@@ -53,7 +53,8 @@ HPSS_ARTIFACT="$HPSS_STREAM_DIR/{{ unit.artifact_name }}"
 HPSS_MANIFEST="$HPSS_STREAM_DIR/{{ unit.manifest_name }}"
 LOCAL_MANIFEST="$MANIFEST_DIR/{{ unit.manifest_name }}"
 
-hsi -q "mkdir -p $HPSS_STREAM_DIR; chgrp $HPSS_GROUP $HPSS_STREAM_DIR; chmod g+rwX $HPSS_STREAM_DIR"
+hsi -q "mkdir -p $HPSS_STREAM_DIR"
+hsi -q "chgrp $HPSS_GROUP $HPSS_STREAM_DIR; chmod g+rwX $HPSS_STREAM_DIR" 2>/dev/null || true
 
 {% if unit.mode == "tar" %}
 LOCAL_ARTIFACT="$STAGING_DIR/{{ unit.artifact_name }}"
