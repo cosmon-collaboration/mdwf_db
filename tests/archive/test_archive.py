@@ -339,3 +339,57 @@ def test_hpss_scan_parses_reconciles_duplicates_and_deduplicates_plan(
         rng_unit = next(u for u in plan["units"] if u["stream"] == "rng")
         assert [f["config_number"] for f in cnfg_unit["files"]] == [750]
         assert [f["config_number"] for f in rng_unit["files"]] == [745, 750]
+
+
+def test_flat_cnfg_rng_files_are_discovered_and_deduplicated_against_hpss_rng_subdir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Ensembles storing ckpoint_EODWF_rng.* directly in cnfg/ match HPSS cnfg/rng/ records."""
+    ens_dir = tmp_path / "ENSEMBLES" / "b4.008" / "L16" / "T48"
+    (ens_dir / "cnfg").mkdir(parents=True)
+    for cfg in (100, 104):
+        (ens_dir / "cnfg" / f"ckpoint_EODWF_lat.{cfg}").write_bytes(b"L" * 100)
+        (ens_dir / "cnfg" / f"ckpoint_EODWF_rng.{cfg}").write_bytes(b"R" * 50)
+
+    discovered = discover_stream_files(ens_dir, ("cnfg", "rng"))
+    assert [e.rel_path for e in discovered["cnfg"]] == ["cnfg/ckpoint_EODWF_lat.100", "cnfg/ckpoint_EODWF_lat.104"]
+    assert [e.rel_path for e in discovered["rng"]] == ["cnfg/ckpoint_EODWF_rng.100", "cnfg/ckpoint_EODWF_rng.104"]
+
+    ens = make_ensemble(
+        ens_dir,
+        ensemble_id=5,
+        nickname="a12m375",
+        archives=[
+            {
+                "unit_id": "hpss_existing_cnfg",
+                "artifact_name": "direct_files",
+                "stream": "cnfg",
+                "status": "verified",
+                "files": ["cnfg/ckpoint_EODWF_lat.100"],
+            },
+            {
+                "unit_id": "hpss_existing_rng",
+                "artifact_name": "direct_files",
+                "stream": "rng",
+                "status": "verified",
+                "files": ["cnfg/rng/ckpoint_EODWF_rng.100"],
+            },
+        ],
+    )
+    backend = FakeBackend({5: ens})
+    monkeypatch.setenv("MDWF_DB_URL", "mongodb://fake-unit-test")
+
+    with patch("MDWFutils.cli.commands.archive.get_backend_for_args", return_value=backend):
+        capsys.readouterr()
+        assert _run_cli(monkeypatch, ["archive", "status", "-e", "5"]) == 0
+        status_out = capsys.readouterr().out
+        assert "cnfg 1/2 | rng 1/2" in status_out
+
+        capsys.readouterr()
+        assert _run_cli(monkeypatch, ["archive", "plan", "-e", "5", "--streams", "cnfg,rng", "--json"]) == 0
+        plan = json.loads(capsys.readouterr().out)
+        assert plan["skipped_files"] == 2
+        rng_unit = next(u for u in plan["units"] if u["stream"] == "rng")
+        assert [f["rel_path"] for f in rng_unit["files"]] == ["cnfg/ckpoint_EODWF_rng.104"]

@@ -46,6 +46,16 @@ def _extract_archived_rel_paths(ensemble: dict[str, Any] | None) -> set[str]:
     return archived
 
 
+def is_entry_archived(entry: ArchiveFileEntry, archived_paths: set[str]) -> bool:
+    """Return True if entry is already covered by archived_paths (handling cnfg/ vs cnfg/rng/ RNG layouts)."""
+    if entry.rel_path in archived_paths:
+        return True
+    name = Path(entry.rel_path).name
+    if RNG_PATTERN.match(name):
+        return f"cnfg/rng/{name}" in archived_paths or f"cnfg/{name}" in archived_paths
+    return False
+
+
 def discover_stream_files(
     ensemble_dir: Path,
     streams: Sequence[str] = DEFAULT_STREAMS,
@@ -78,24 +88,28 @@ def discover_stream_files(
             discovered["cnfg"] = sorted(entries, key=lambda e: (e.config_number or 0, e.rel_path))
 
     if "rng" in discovered:
-        rng_dir = ensemble_dir / "cnfg" / "rng"
-        if rng_dir.is_dir():
-            entries = []
-            for item in rng_dir.iterdir():
+        rng_by_cfg: dict[int, ArchiveFileEntry] = {}
+        # Prefer cnfg/rng/ when present, and also discover flat cnfg/ckpoint_EODWF_rng.* files
+        for candidate_dir in (ensemble_dir / "cnfg" / "rng", ensemble_dir / "cnfg"):
+            if not candidate_dir.is_dir():
+                continue
+            for item in candidate_dir.iterdir():
                 if not item.is_file():
                     continue
                 match = RNG_PATTERN.match(item.name)
                 if not match:
                     continue
                 cfg_num = int(match.group(1))
-                entries.append(
-                    ArchiveFileEntry(
-                        rel_path=item.relative_to(ensemble_dir).as_posix(),
-                        size_bytes=item.stat().st_size,
-                        config_number=cfg_num,
-                    )
+                if cfg_num in rng_by_cfg:
+                    continue
+                rng_by_cfg[cfg_num] = ArchiveFileEntry(
+                    rel_path=item.relative_to(ensemble_dir).as_posix(),
+                    size_bytes=item.stat().st_size,
+                    config_number=cfg_num,
                 )
-            discovered["rng"] = sorted(entries, key=lambda e: (e.config_number or 0, e.rel_path))
+        discovered["rng"] = sorted(
+            rng_by_cfg.values(), key=lambda e: (e.config_number or 0, e.rel_path)
+        )
 
     if "measurements" in discovered:
         entries = []
@@ -284,7 +298,7 @@ def build_archive_plan(
     for stream, entries in discovered.items():
         pending: list[ArchiveFileEntry] = []
         for entry in entries:
-            if entry.rel_path in already_archived:
+            if is_entry_archived(entry, already_archived):
                 skipped_files += 1
             else:
                 pending.append(entry)

@@ -36,6 +36,7 @@ from .planner import (
     chunk_entries_into_tar_units,
     compute_sha256,
     discover_stream_files,
+    is_entry_archived,
     make_direct_units,
     select_hpss_strategy,
 )
@@ -64,6 +65,7 @@ __all__ = [
     "discover_stream_files",
     "flatten_ensemble_dirname",
     "get_archive_driver",
+    "is_entry_archived",
     "make_direct_units",
     "parse_hsi_ls_recursive",
     "reconcile_hpss_listing",

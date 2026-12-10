@@ -21,6 +21,7 @@ from ...archive import (
     build_archive_plan,
     compute_sha256,
     discover_stream_files,
+    is_entry_archived,
     reconcile_hpss_listing,
     render_archive_script,
     render_scrontab_template,
@@ -404,9 +405,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
         if ens_dir.is_dir():
             discovered = discover_stream_files(ens_dir, ("cnfg", "rng"))
             cnfg_total = len(discovered["cnfg"])
-            cnfg_done = sum(1 for e in discovered["cnfg"] if e.rel_path in archived_paths)
+            cnfg_done = sum(1 for e in discovered["cnfg"] if is_entry_archived(e, archived_paths))
             rng_total = len(discovered["rng"])
-            rng_done = sum(1 for e in discovered["rng"] if e.rel_path in archived_paths)
+            rng_done = sum(1 for e in discovered["rng"] if is_entry_archived(e, archived_paths))
             print(
                 f"{label}: {len(records)} verified archive(s) | "
                 f"cnfg {cnfg_done}/{cnfg_total} | rng {rng_done}/{rng_total}"
