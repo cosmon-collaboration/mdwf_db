@@ -96,14 +96,47 @@ class ArchivePlan:
         }
 
 
+def flatten_ensemble_dirname(ensemble_dir: Path, nickname: str | None = None) -> tuple[str, str]:
+    """Return (anchor, flat_folder_name) matching Cosmon's HPSS naming convention.
+
+    Example:
+      /.../ENSEMBLES/b4.008/b1.75Ls10/mc0.8555/ms0.0725/ml0.002/L48/T96 + nickname='a12m135'
+      -> ('ENSEMBLES', 'a12m135_b4.008_b1.75Ls10_mc0.8555_ms0.0725_ml0.002_L48_T96')
+    """
+    parts = ensemble_dir.parts
+    for anchor in ("ENSEMBLES", "TUNING"):
+        if anchor in parts:
+            idx = parts.index(anchor)
+            tail = [p for p in parts[idx + 1 :] if p]
+            if tail:
+                flat_tail = "_".join(tail)
+                if nickname and not flat_tail.startswith(f"{nickname}_"):
+                    return anchor, f"{nickname}_{flat_tail}"
+                return anchor, flat_tail
+
+    label = nickname or ensemble_dir.name
+    return "ENSEMBLES", label
+
+
 def resolve_destination_path(
     ensemble_dir: Path,
     destination_root: str = DEFAULT_HPSS_ROOT,
     nickname: str | None = None,
+    *,
+    flat: bool = True,
 ) -> str:
-    """Mirror canonical ENSEMBLES/ or TUNING/ relative layout under destination_root."""
-    parts = ensemble_dir.parts
+    """Resolve target archive directory under destination_root.
+
+    When flat=True (default for HPSS), uses Cosmon's flat underscore convention:
+      <root>/ENSEMBLES/<nickname>_b4.008_b1.75Ls10_..._L48_T96
+    When flat=False (e.g. globus_sync), preserves nested CFS subdirectories.
+    """
     root = destination_root.rstrip("/")
+    if flat:
+        anchor, flat_name = flatten_ensemble_dirname(ensemble_dir, nickname=nickname)
+        return f"{root}/{anchor}/{flat_name}"
+
+    parts = ensemble_dir.parts
     for anchor in ("ENSEMBLES", "TUNING"):
         if anchor in parts:
             idx = parts.index(anchor)

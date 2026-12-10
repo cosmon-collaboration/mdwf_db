@@ -21,8 +21,10 @@ from ...archive import (
     build_archive_plan,
     compute_sha256,
     discover_stream_files,
+    reconcile_hpss_listing,
     render_archive_script,
     render_scrontab_template,
+    run_hsi_ls_recursive,
 )
 from ..ensemble_utils import add_ensemble_argument, get_backend_for_args
 
@@ -414,6 +416,61 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_scan_hpss(args: argparse.Namespace) -> int:
+    hpss_root = args.hpss_root.rstrip("/")
+    if args.from_file:
+        listing_path = Path(args.from_file)
+        if not listing_path.is_file():
+            print(f"ERROR: Listing file not found: {listing_path}")
+            return 1
+        raw_output = listing_path.read_text(encoding="utf-8")
+    else:
+        scan_target = f"{hpss_root}/ENSEMBLES"
+        try:
+            raw_output = run_hsi_ls_recursive(scan_target)
+        except Exception as exc:
+            print(f"ERROR: {exc}")
+            return 1
+
+    backend = get_backend_for_args(args)
+    try:
+        if args.ensemble:
+            _, ens = backend.resolve_ensemble_identifier(args.ensemble)
+            ensembles = [ens]
+        else:
+            ensembles = backend.list_ensembles(detailed=True)
+
+        result = reconcile_hpss_listing(raw_output, ensembles, hpss_root=hpss_root)
+        ens_by_id = {int(e.get("ensemble_id") or e.get("id")): e for e in ensembles}
+
+        print(
+            f"HPSS scan matched {len(result.matched_ensembles)} ensemble(s): "
+            f"{result.total_cnfg_files} cnfg file(s), {result.total_rng_files} rng file(s)"
+        )
+        for ens_id, new_records in sorted(result.matched_ensembles.items()):
+            ens = ens_by_id[ens_id]
+            nick = ens.get("nickname") or f"ens_{ens_id}"
+            summary = ", ".join(f"{r['stream']}={r['file_count']}" for r in new_records)
+            if args.dry_run:
+                print(f"  [dry-run] Ensemble {ens_id} ({nick}): {summary}")
+                continue
+
+            existing = list(ens.get("archives") or [])
+            by_key = {(r.get("unit_id"), r.get("artifact_name")): r for r in existing}
+            for rec in new_records:
+                by_key[(rec["unit_id"], rec["artifact_name"])] = rec
+            backend.update_ensemble(ens_id, archives=list(by_key.values()))
+            print(f"  [updated] Ensemble {ens_id} ({nick}): {summary}")
+
+        if result.unmatched_folders:
+            print(f"\nUnmatched HPSS folders ({len(result.unmatched_folders)}):")
+            for name in result.unmatched_folders:
+                print(f"  - {name}")
+    finally:
+        backend.close()
+    return 0
+
+
 def _cmd_scrontab(args: argparse.Namespace) -> int:
     rendered = render_scrontab_template(
         account=args.account,
@@ -476,6 +533,16 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p_status = sub.add_parser("status", help="Show archived vs. unarchived cnfg and rng counts per ensemble")
     add_ensemble_argument(p_status, required=False)
     p_status.set_defaults(func=_cmd_status)
+
+    p_scan = sub.add_parser(
+        "scan-hpss",
+        help="Reconcile pre-existing HPSS cnfg/rng files into ensemble archive records",
+    )
+    add_ensemble_argument(p_scan, required=False)
+    p_scan.add_argument("--hpss-root", default=DEFAULT_HPSS_ROOT, help=f"HPSS root path (default: {DEFAULT_HPSS_ROOT})")
+    p_scan.add_argument("--from-file", help="Parse a saved `hsi ls -lR` text file instead of invoking hsi")
+    p_scan.add_argument("--dry-run", action="store_true", help="Report discovered HPSS files without updating database")
+    p_scan.set_defaults(func=_cmd_scan_hpss)
 
     p_cron = sub.add_parser("scrontab", help="Print a Perlmutter scrontab template for weekly archive checks")
     add_ensemble_argument(p_cron, required=False)

@@ -16,6 +16,8 @@ import pytest
 from MDWFutils.archive import (
     build_archive_plan,
     discover_stream_files,
+    parse_hsi_ls_recursive,
+    reconcile_hpss_listing,
     render_archive_script,
     resolve_destination_path,
 )
@@ -61,11 +63,19 @@ def test_discover_stream_files_sorts_numerically_and_excludes_derived_by_default
     assert [e.rel_path for e in with_derived["derived"]] == ["cnfg_STOUT8/ckpoint_EODWF_lat.4"]
 
 
-def test_resolve_destination_path_mirrors_ensembles_tree() -> None:
-    cfs_path = Path("/global/cfs/cdirs/m2986/cosmon/mdwf/ENSEMBLES/b4.008/L48/T96")
+def test_resolve_destination_path_matches_cosmon_flat_hpss_and_nested_globus() -> None:
+    cfs_path = Path("/global/cfs/cdirs/m2986/cosmon/mdwf/ENSEMBLES/b4.008/b1.75Ls10/mc0.8555/ms0.0725/ml0.002/L48/T96")
     assert (
-        resolve_destination_path(cfs_path, "/nersc/projects/cosmon/mdwf")
-        == "/nersc/projects/cosmon/mdwf/ENSEMBLES/b4.008/L48/T96"
+        resolve_destination_path(cfs_path, "/nersc/projects/cosmon/mdwf", nickname="a12m135", flat=True)
+        == "/nersc/projects/cosmon/mdwf/ENSEMBLES/a12m135_b4.008_b1.75Ls10_mc0.8555_ms0.0725_ml0.002_L48_T96"
+    )
+    assert (
+        resolve_destination_path(cfs_path, "/nersc/projects/cosmon/mdwf", nickname=None, flat=True)
+        == "/nersc/projects/cosmon/mdwf/ENSEMBLES/b4.008_b1.75Ls10_mc0.8555_ms0.0725_ml0.002_L48_T96"
+    )
+    assert (
+        resolve_destination_path(cfs_path, "/global/cfs/cdirs/gc_arxiv", nickname="a12m135", flat=False)
+        == "/global/cfs/cdirs/gc_arxiv/ENSEMBLES/b4.008/b1.75Ls10/mc0.8555/ms0.0725/ml0.002/L48/T96"
     )
 
 
@@ -134,6 +144,7 @@ def test_rendered_scripts_pass_bash_syntax_and_perlmutter_xfer_rules(tmp_path: P
 
     if strategy in ("staged_tar_hsi", "direct_hsi"):
         assert 'hsi -q "pwd"' in script_text
+        assert "chgrp $HPSS_GROUP /nersc/projects/cosmon/mdwf/ENSEMBLES" in script_text
         assert "chgrp $HPSS_GROUP" in script_text
         assert "cput $LOCAL_ARTIFACT : $HPSS_ARTIFACT" in script_text
     if strategy == "staged_tar_hsi":
@@ -267,3 +278,64 @@ def test_cli_end_to_end_script_manifest_record_and_incremental_dedup(
     assert "#SCRON -q cron" in cron_out
     assert "#SCRON -A m2986" in cron_out
     assert "mdwf_db archive status" in cron_out
+
+
+def test_hpss_scan_parses_reconciles_duplicates_and_deduplicates_plan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ens_dir = tmp_path / "ENSEMBLES" / "b4.333" / "b1.16Ls4" / "mc0.2714" / "ms0.023" / "ml0.0021" / "L64" / "T128"
+    (ens_dir / "cnfg" / "rng").mkdir(parents=True)
+    for cfg in (740, 745, 750):
+        (ens_dir / "cnfg" / f"ckpoint_EODWF_lat.{cfg}").write_bytes(b"L" * 100)
+        (ens_dir / "cnfg" / "rng" / f"ckpoint_EODWF_rng.{cfg}").write_bytes(b"R" * 50)
+
+    sample_ls = """
+/nersc/projects/cosmon/mdwf/ENSEMBLES/a05m218_b4.333_b1.16Ls4_mc0.2714_ms0.023_ml0.0021_L64_T128/cnfg:
+-rw-rw----    1 walkloud  m2986    19327353493 Feb 27  2026 ckpoint_EODWF_lat.740
+-rw-rw----    1 walkloud  m2986    19327353494 Feb 27  2026 ckpoint_EODWF_lat.745
+
+/nersc/projects/cosmon/mdwf/ENSEMBLES/a05m218_b4.333_b1.16Ls4_mc0.2714_ms0.023_ml0.0021_L64_T128/cnfg/rng:
+-rw-rw----    1 walkloud  m2986     3200000000 Feb 27  2026 ckpoint_EODWF_rng.740
+
+/nersc/projects/cosmon/mdwf/ENSEMBLES/b4.333_b1.16Ls4_mc0.2714_ms0.023_ml0.0021_L64_T128/cnfg:
+-rw-rw----    1 walkloud  m2986    19327353493 Feb 27  2026 ckpoint_EODWF_lat.740
+
+/nersc/projects/cosmon/mdwf/ENSEMBLES/unknown_orphan_folder/cnfg:
+-rw-rw----    1 walkloud  m2986         100000 Feb 27  2026 ckpoint_EODWF_lat.4
+"""
+    parsed = parse_hsi_ls_recursive(sample_ls)
+    assert "a05m218_b4.333_b1.16Ls4_mc0.2714_ms0.023_ml0.0021_L64_T128" in parsed
+
+    ens = make_ensemble(ens_dir, ensemble_id=31, nickname="a05m218")
+    reconciled = reconcile_hpss_listing(sample_ls, [ens])
+    assert 31 in reconciled.matched_ensembles
+    assert reconciled.total_cnfg_files == 2  # deduplicated across duplicate folders
+    assert reconciled.total_rng_files == 1
+    assert reconciled.unmatched_folders == ["unknown_orphan_folder"]
+
+    ls_file = tmp_path / "hpss_ls.txt"
+    ls_file.write_text(sample_ls, encoding="utf-8")
+    backend = FakeBackend({31: ens})
+    monkeypatch.setenv("MDWF_DB_URL", "mongodb://fake-unit-test")
+
+    with patch("MDWFutils.cli.commands.archive.get_backend_for_args", return_value=backend):
+        # Dry-run reports counts without writing
+        capsys.readouterr()
+        assert _run_cli(monkeypatch, ["archive", "scan-hpss", "--from-file", str(ls_file), "--dry-run"]) == 0
+        assert not backend.ensembles[31].get("archives")
+
+        # Real scan-hpss records existing files
+        assert _run_cli(monkeypatch, ["archive", "scan-hpss", "--from-file", str(ls_file)]) == 0
+        assert len(backend.ensembles[31]["archives"]) == 2
+
+        # Follow-up archive plan only schedules missing config 750 and missing rng 745, 750
+        capsys.readouterr()
+        assert _run_cli(monkeypatch, ["archive", "plan", "-e", "31", "--streams", "cnfg,rng", "--json"]) == 0
+        plan = json.loads(capsys.readouterr().out)
+        assert plan["skipped_files"] == 3
+        cnfg_unit = next(u for u in plan["units"] if u["stream"] == "cnfg")
+        rng_unit = next(u for u in plan["units"] if u["stream"] == "rng")
+        assert [f["config_number"] for f in cnfg_unit["files"]] == [750]
+        assert [f["config_number"] for f in rng_unit["files"]] == [745, 750]

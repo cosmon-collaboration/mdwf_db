@@ -10,6 +10,13 @@ from .drivers import (
     render_archive_script,
     render_scrontab_template,
 )
+from .hpss_scan import (
+    HpssDiscoveredFile,
+    HpssReconcileResult,
+    parse_hsi_ls_recursive,
+    reconcile_hpss_listing,
+    run_hsi_ls_recursive,
+)
 from .models import (
     DEFAULT_GLOBUS_ROOT,
     DEFAULT_HPSS_GROUP,
@@ -18,6 +25,7 @@ from .models import (
     ArchiveFileEntry,
     ArchivePlan,
     ArchiveUnit,
+    flatten_ensemble_dirname,
     resolve_destination_path,
 )
 from .planner import (
@@ -47,15 +55,21 @@ __all__ = [
     "DEFAULT_STREAMS",
     "DirectHsiDriver",
     "GlobusSyncDriver",
+    "HpssDiscoveredFile",
+    "HpssReconcileResult",
     "StagedTarHsiDriver",
     "build_archive_plan",
     "chunk_entries_into_tar_units",
     "compute_sha256",
     "discover_stream_files",
+    "flatten_ensemble_dirname",
     "get_archive_driver",
     "make_direct_units",
+    "parse_hsi_ls_recursive",
+    "reconcile_hpss_listing",
     "render_archive_script",
     "render_scrontab_template",
     "resolve_destination_path",
+    "run_hsi_ls_recursive",
     "select_hpss_strategy",
 ]

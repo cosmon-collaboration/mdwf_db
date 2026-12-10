@@ -32,8 +32,11 @@ if ! hsi -q "pwd" >/dev/null 2>&1; then
     exit 1
 fi
 
-# Ensure remote HPSS root exists with group access.
-hsi -q "mkdir -p $HPSS_DEST; chgrp $HPSS_GROUP $HPSS_DEST; chmod g+rwX $HPSS_DEST"
+# Ensure remote HPSS root and newly created parent directories have group access.
+hsi -q "mkdir -p $HPSS_DEST"
+{% for parent_dir in hpss_parent_dirs %}
+hsi -q "chgrp $HPSS_GROUP {{ parent_dir }}; chmod g+rwX {{ parent_dir }}" || true
+{% endfor %}
 
 {% if record_to_db %}
 if command -v mdwf_db >/dev/null 2>&1 && [ -n "${MDWF_DB_URL:-}" ]; then

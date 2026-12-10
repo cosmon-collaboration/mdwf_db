@@ -65,12 +65,15 @@ Script generators and scanners operate on ensemble-owned subdirectories:
 
 5. **HPSS and Globus archiving (`mdwf_db archive`):**
    ```bash
+   mdwf_db archive scan-hpss --dry-run
+   mdwf_db archive scan-hpss
    mdwf_db archive status
    mdwf_db archive plan -e <ensemble>
    mdwf_db archive script -e <ensemble> --dry-run
    mdwf_db archive script -e <ensemble> -A m2986
    mdwf_db archive scrontab -A m2986
    ```
+   Run `mdwf_db archive scan-hpss` first to reconcile pre-existing HPSS backups under `/nersc/projects/cosmon/mdwf/ENSEMBLES/<nickname>_b...` into `ensemble["archives"]` so incremental plans skip already-archived configs and RNG checkpoints.
    `mdwf_db archive script` is generate-only and writes an executable Perlmutter `-q xfer` Slurm script (`--qos=xfer`, `-C cron`, no `-N`), JSON plan, and per-unit file lists under `<ensemble_dir>/archive/`.
    By default (`--strategy auto`), it chunks `cnfg`, `cnfg/rng`, and measurement directories into separate ~200 GiB `.tar` archives on `$PSCRATCH/mdwf_archive/` (`staged_tar_hsi`), switches `cnfg` to direct `hsi cput` (`direct_hsi`) when single configs exceed 50 GiB, excludes derived smeared directories (`cnfg_STOUT*`) unless `--include-derived` is passed, uploads SHA-256 manifests alongside every artifact, records verified units in MongoDB via `mdwf_db archive record`, and removes `$PSCRATCH` staging tars only after remote HPSS size verification succeeds.
    Keep `~/.netrc` fresh (by running `hsi -q "pwd"` on a login node) before submitting `-q xfer` archive jobs or enabling periodic `scrontab` checks.
