@@ -348,6 +348,7 @@ def build_archive_plan(
         resolved_dir,
         destination_root=destination_root,
         nickname=nickname,
+        flat=(resolved_strategy != "globus_sync"),
     )
     staging_dir = f"{staging_root.rstrip('/')}/{safe_label}"
     plan_id = f"{safe_label}_{resolved_strategy}_{tag}"

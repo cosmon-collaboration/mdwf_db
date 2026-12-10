@@ -6,7 +6,7 @@ Self-contained tracker for pending engineering slices, external confirmations, a
 
 - [ ] **LBL open-source release clearance & root `LICENSE`:** `BSD-3-Clause` is selected and declared in `pyproject.toml`; add root `LICENSE` with LBL / Cosmon copyright notice and complete formal LBL open-source approval before making the repository public.
 - [ ] **LBL Hub server (`nsd-ac`) setup:** Format and mount the unmounted 220 GB `/dev/sdb` disk (e.g. `/srv/lakehouse`), add user to the `docker` group, and confirm with LBL IT whether inbound port `443` + DNS is allowed (or use NERSC Spin for external HTTPS).
-- [ ] **NERSC HPSS group permissions:** Have `walkloud` fix group ownership and write permissions (`chgrp -R m2986`, `chmod g+rws`) on HPSS `/nersc/projects/cosmon/mdwf` so `m2986` members can run `mdwf_db archive` transfers.
+- [x] **NERSC HPSS group permissions:** Fixed on `/nersc/projects/cosmon/mdwf` (`drwxrwx--- walkloud m2986`) and verified end-to-end with an isolated Perlmutter `-q xfer` smoke test.
 - [x] **GitHub Actions enablement:** Enabled on `cosmon-collaboration/mdwf_db` so `.github/workflows/ci.yml` runs on pull requests.
 
 ## Phase 1 — Repository Harness, Governance, & Specifications (Complete)

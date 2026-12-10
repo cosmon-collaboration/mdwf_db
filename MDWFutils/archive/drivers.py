@@ -68,6 +68,16 @@ class _HpssXferDriver(ArchiveDriver):
             )
 
         log_dir = str(Path(plan.ensemble_dir) / "archive" / "logs")
+        dest_parts = plan.destination_root.rstrip("/").split("/")
+        # Include the immediate parent (e.g. .../ENSEMBLES) and destination root itself
+        # so newly created intermediate directories also receive group permissions.
+        hpss_parent_dirs: list[str] = []
+        if len(dest_parts) >= 2:
+            parent_dir = "/".join(dest_parts[:-1])
+            if parent_dir:
+                hpss_parent_dirs.append(parent_dir)
+        hpss_parent_dirs.append(plan.destination_root.rstrip("/"))
+
         return {
             "plan": plan,
             "plan_id": plan.plan_id,
@@ -76,6 +86,7 @@ class _HpssXferDriver(ArchiveDriver):
             "ensemble_label": plan.ensemble_label,
             "ensemble_dir": plan.ensemble_dir,
             "destination_root": plan.destination_root,
+            "hpss_parent_dirs": hpss_parent_dirs,
             "staging_dir": plan.staging_dir,
             "hpss_group": plan.hpss_group,
             "strategy": plan.strategy,
