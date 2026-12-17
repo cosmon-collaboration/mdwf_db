@@ -67,7 +67,10 @@ def add_default_params_group(parser):
     group.add_argument(
         "--force",
         action="store_true",
-        help="Suppress staleness warnings for job chains",
+        help=(
+            "Suppress staleness warnings for job chains and overwrite existing "
+            "generated files"
+        ),
     )
 
 

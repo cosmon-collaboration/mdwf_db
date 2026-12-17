@@ -25,10 +25,20 @@ def write_build_artifact(content: str, context: Dict, output_file: Optional[str]
         suffix = context.get("_output_suffix", ".sh")
         path = target_dir / f"{prefix}{suffix}"
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
-    if context.get("_executable"):
-        path.chmod(path.stat().st_mode | 0o111)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        if context.get("_executable"):
+            path.chmod(path.stat().st_mode | 0o111)
+    except PermissionError as exc:
+        raise MDWFError(
+            f"Cannot write {path}: permission denied. "
+            "The file may be owned by another user or the directory may be "
+            "read-only. Use -o/--output-file for a different path or ask the "
+            "owner to run perm_fix."
+        ) from exc
+    except OSError as exc:
+        raise MDWFError(f"Cannot write {path}: {exc.strerror or exc}") from exc
     return path
 
 
