@@ -1,4 +1,16 @@
-import type { HealthResponse, SitesResponse } from "./types";
+import type {
+  DatasetsResponse,
+  HealthResponse,
+  ListDatasetsParams,
+  ListOperationsParams,
+  OperationsResponse,
+  PlanJobRequest,
+  PlanJobResponse,
+  SitesResponse,
+  SubmitJobRequest,
+  SubmitJobResponse,
+  SyncOperationResponse,
+} from "./types";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -32,6 +44,23 @@ async function extractErrorDetail(response: Response): Promise<string> {
         if (typeof record.detail === "string" && record.detail.length > 0) {
           return record.detail;
         }
+        if (Array.isArray(record.detail) && record.detail.length > 0) {
+          const messages = record.detail
+            .map((entry) => {
+              if (
+                entry &&
+                typeof entry === "object" &&
+                typeof (entry as Record<string, unknown>).msg === "string"
+              ) {
+                return (entry as Record<string, unknown>).msg as string;
+              }
+              return null;
+            })
+            .filter((msg): msg is string => msg !== null);
+          if (messages.length > 0) {
+            return messages.join("; ");
+          }
+        }
         if (typeof record.message === "string" && record.message.length > 0) {
           return record.message;
         }
@@ -47,15 +76,32 @@ async function extractErrorDetail(response: Response): Promise<string> {
   return response.statusText || "Request failed";
 }
 
-async function requestJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+interface RequestOptions {
+  method?: "GET" | "POST";
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+async function requestJson<T>(
+  path: string,
+  options?: RequestOptions,
+): Promise<T> {
+  const method = options?.method ?? "GET";
   const url = `${getApiBaseUrl()}${path}`;
-  const response = await fetch(url, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-    },
-    signal,
-  });
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  const init: RequestInit = {
+    method,
+    headers,
+    signal: options?.signal,
+  };
+  if (options?.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(options.body);
+  }
+
+  const response = await fetch(url, init);
 
   if (!response.ok) {
     const detail = await extractErrorDetail(response);
@@ -65,15 +111,96 @@ async function requestJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   return (await response.json()) as T;
 }
 
+function appendQueryParams(
+  basePath: string,
+  params: Record<string, string | boolean | undefined>,
+): string {
+  const searchParams = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (typeof value === "boolean") {
+      searchParams.set(key, value ? "true" : "false");
+    } else if (value.length > 0) {
+      searchParams.set(key, value);
+    }
+  }
+  const query = searchParams.toString();
+  return query.length > 0 ? `${basePath}?${query}` : basePath;
+}
+
 export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
-  return requestJson<HealthResponse>("/api/v1/health", signal);
+  return requestJson<HealthResponse>("/api/v1/health", { signal });
 }
 
 export function fetchSites(signal?: AbortSignal): Promise<SitesResponse> {
-  return requestJson<SitesResponse>("/api/v1/sites", signal);
+  return requestJson<SitesResponse>("/api/v1/sites", { signal });
+}
+
+export function fetchDatasets(
+  params?: ListDatasetsParams,
+  signal?: AbortSignal,
+): Promise<DatasetsResponse> {
+  const path = appendQueryParams("/api/v1/datasets", {
+    include_cosmon: params?.include_cosmon ?? true,
+    workspace: params?.workspace,
+    site_id: params?.site_id,
+  });
+  return requestJson<DatasetsResponse>(path, { signal });
+}
+
+export function fetchOperations(
+  params?: ListOperationsParams,
+  signal?: AbortSignal,
+): Promise<OperationsResponse> {
+  const path = appendQueryParams("/api/v1/operations", {
+    site_id: params?.site_id,
+    state: params?.state,
+    dataset_id: params?.dataset_id,
+  });
+  return requestJson<OperationsResponse>(path, { signal });
+}
+
+export function planJob(
+  request: PlanJobRequest,
+  signal?: AbortSignal,
+): Promise<PlanJobResponse> {
+  return requestJson<PlanJobResponse>("/api/v1/jobs/plan", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function submitJob(
+  request: SubmitJobRequest,
+  signal?: AbortSignal,
+): Promise<SubmitJobResponse> {
+  return requestJson<SubmitJobResponse>("/api/v1/jobs/submit", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function syncOperation(
+  operationId: string,
+  signal?: AbortSignal,
+): Promise<SyncOperationResponse> {
+  const encodedId = encodeURIComponent(operationId);
+  return requestJson<SyncOperationResponse>(`/api/v1/jobs/${encodedId}/sync`, {
+    method: "POST",
+    signal,
+  });
 }
 
 export const apiClient = {
   fetchHealth,
   fetchSites,
+  fetchDatasets,
+  fetchOperations,
+  planJob,
+  submitJob,
+  syncOperation,
 };

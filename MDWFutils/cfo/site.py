@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import time
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol
 from urllib.parse import urlsplit
 
 import httpx
@@ -16,10 +17,24 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .catalog import ensure_utc_datetime
 from .exceptions import CFOError, IRIAuthError, IRIRequestError, IdempotencyConflictError, scrub_secrets
-from .iri_mapping import extract_project_entries, parse_allocations, parse_resource_status, route_for
+from .iri_mapping import (
+    build_iri_job_payload,
+    extract_project_entries,
+    parse_allocations,
+    parse_job_handle,
+    parse_job_status,
+    parse_resource_status,
+    route_for,
+)
+from .jobs import ACTIVE_JOB_STATES, CanonicalJobSpec, JobHandle, JobStatusSnapshot
+
+if TYPE_CHECKING:
+    from .catalog import CatalogRepository
 
 ALLOWED_CAPABILITIES = frozenset({"status", "account", "compute", "filesystem", "task"})
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+_TERMINAL_TASK_STATES = frozenset({"completed", "succeeded", "done"})
+_FAILED_TASK_STATES = frozenset({"failed", "error", "cancelled", "canceled"})
 
 
 class SiteProfile(BaseModel):
@@ -96,13 +111,27 @@ class SiteSummary(BaseModel):
 
 
 class SiteClient(Protocol):
-    """Slice 0 Walking Skeleton facility client contract (status + account only)."""
+    """Facility client contract spanning status, account, compute, filesystem, and tasks."""
 
     def get_profile(self) -> SiteProfile: ...
 
     def get_resource_status(self, resource_id: Optional[str] = None) -> ResourceStatus: ...
 
     def get_allocations(self, project_id: Optional[str] = None) -> list[AllocationSnapshot]: ...
+
+    def submit_job(self, spec: CanonicalJobSpec, idempotency_key: str) -> JobHandle: ...
+
+    def get_job_status(self, handle: JobHandle) -> JobStatusSnapshot: ...
+
+    def cancel_job(self, handle: JobHandle) -> JobStatusSnapshot: ...
+
+    def stage_file(self, remote_path: str, content: bytes, mode: str = "0644") -> str: ...
+
+    def read_file_tail(self, remote_path: str, max_bytes: int = 65536) -> str: ...
+
+    def list_dir(self, remote_path: str) -> list[dict[str, Any]]: ...
+
+    def poll_task(self, task_id: str) -> dict[str, Any]: ...
 
 
 class IRISiteClient:
@@ -335,6 +364,249 @@ class IRISiteClient:
         _, snapshots = self.get_raw_allocations(project_id=project_id)
         return snapshots
 
+    def submit_job(
+        self,
+        spec: CanonicalJobSpec,
+        idempotency_key: str,
+        *,
+        operation_id: Optional[str] = None,
+    ) -> JobHandle:
+        """Submit a CanonicalJobSpec to IRI v2 compute with Idempotency-Key protection."""
+        target_resource = spec.resource_id or self.profile.default_resource_id
+        method, path = route_for(
+            "compute_submit",
+            links=self._last_links,
+            resource_id=target_resource,
+        )
+        body = build_iri_job_payload(spec)
+        payload = self.request_json(
+            method,
+            path,
+            require_auth=True,
+            headers={"Idempotency-Key": idempotency_key},
+            json_body=body,
+        )
+        if not isinstance(payload, dict):
+            raise IRIRequestError(
+                f"Expected JSON object from {path}, got {type(payload).__name__}",
+                url=path,
+            )
+        resolved_op_id = (
+            operation_id
+            or str(spec.metadata.get("operation_id") or "").strip()
+            or f"op-{idempotency_key[:12]}"
+        )
+        return parse_job_handle(
+            self.profile.site_id,
+            target_resource,
+            resolved_op_id,
+            idempotency_key,
+            payload,
+        )
+
+    def get_job_status(self, handle: JobHandle) -> JobStatusSnapshot:
+        """Poll single-job status from IRI v2 compute."""
+        method, path = route_for(
+            "compute_status",
+            links=self._last_links,
+            resource_id=handle.resource_id,
+            job_id=handle.facility_job_id,
+        )
+        payload = self.request_json(method, path, require_auth=True)
+        if not isinstance(payload, dict):
+            raise IRIRequestError(
+                f"Expected JSON object from {path}, got {type(payload).__name__}",
+                url=path,
+            )
+        return parse_job_status(handle, payload)
+
+    def get_batch_job_statuses(
+        self,
+        resource_id: Optional[str] = None,
+        job_ids: Optional[Sequence[str]] = None,
+    ) -> list[dict[str, Any]]:
+        """Query batch job statuses via POST /api/v2/compute/status/{resource_id}."""
+        target_resource = resource_id or self.profile.default_resource_id
+        method, path = route_for(
+            "compute_status_batch",
+            links=self._last_links,
+            resource_id=target_resource,
+        )
+        body = {"job_ids": list(job_ids)} if job_ids is not None else {}
+        payload = self.request_json(method, path, require_auth=True, json_body=body)
+        if isinstance(payload, list):
+            return [dict(item) for item in payload if isinstance(item, dict)]
+        if isinstance(payload, dict):
+            jobs = payload.get("jobs") or payload.get("items") or payload.get("results") or []
+            if isinstance(jobs, list):
+                return [dict(item) for item in jobs if isinstance(item, dict)]
+        return []
+
+    def cancel_job(self, handle: JobHandle) -> JobStatusSnapshot:
+        """Cancel a job via DELETE /api/v2/compute/cancel/{resource_id}/{job_id}."""
+        method, path = route_for(
+            "compute_cancel",
+            links=self._last_links,
+            resource_id=handle.resource_id,
+            job_id=handle.facility_job_id,
+        )
+        payload = self.request_json(method, path, require_auth=True)
+        if not isinstance(payload, dict) or not payload:
+            payload = {"state": "CANCELLED"}
+        return parse_job_status(handle, payload)
+
+    def poll_task(
+        self,
+        task_id: str,
+        *,
+        max_polls: int = 20,
+        poll_interval_seconds: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Poll GET /api/v2/task/{task_id} until the asynchronous IRI task settles."""
+        delay = (
+            min(0.05, self.retry_backoff_seconds)
+            if poll_interval_seconds is None
+            else max(0.0, poll_interval_seconds)
+        )
+        for attempt in range(max(1, max_polls)):
+            method, path = route_for("task_status", links=self._last_links, task_id=task_id)
+            payload = self.request_json(method, path, require_auth=True)
+            if not isinstance(payload, dict):
+                raise IRIRequestError(
+                    f"Expected JSON object from {path}, got {type(payload).__name__}",
+                    url=path,
+                )
+            status = str(payload.get("status") or payload.get("state") or "").strip().lower()
+            if status in _TERMINAL_TASK_STATES or not status:
+                return payload
+            if status in _FAILED_TASK_STATES:
+                raise IRIRequestError(
+                    f"IRI filesystem task {task_id!r} failed (status={status}).",
+                    url=path,
+                )
+            if attempt + 1 < max_polls and delay > 0:
+                time.sleep(delay)
+        raise IRIRequestError(
+            f"IRI task {task_id!r} did not complete within {max_polls} polls.",
+            url=f"/api/v2/task/{task_id}",
+        )
+
+    def _resolve_task_or_result(self, payload: Any, *, url: str) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise IRIRequestError(
+                f"Expected JSON object from {url}, got {type(payload).__name__}",
+                url=url,
+            )
+        task_id = payload.get("task_id")
+        if task_id:
+            status = str(payload.get("status") or payload.get("state") or "").strip().lower()
+            if status in _TERMINAL_TASK_STATES:
+                return payload
+            if status in _FAILED_TASK_STATES:
+                raise IRIRequestError(
+                    f"IRI filesystem task {task_id!r} failed (status={status}).",
+                    url=url,
+                )
+            return self.poll_task(str(task_id))
+        return payload
+
+    def stage_file(self, remote_path: str, content: bytes, mode: str = "0644") -> str:
+        """Upload small file content via IRI v2 filesystem upload + task polling."""
+        method, path = route_for(
+            "filesystem_upload",
+            links=self._last_links,
+            resource_id=self.profile.default_resource_id,
+        )
+        body = {
+            "path": remote_path,
+            "content_base64": base64.b64encode(content).decode("ascii"),
+            "mode": mode,
+        }
+        payload = self.request_json(method, path, require_auth=True, json_body=body)
+        resolved = self._resolve_task_or_result(payload, url=path)
+        result = resolved.get("result") if isinstance(resolved.get("result"), dict) else resolved
+        return str(result.get("path") or remote_path)
+
+    def read_file_tail(self, remote_path: str, max_bytes: int = 65536) -> str:
+        """Read the trailing bytes of a remote file via IRI v2 filesystem tail + task polling."""
+        method, path = route_for(
+            "filesystem_tail",
+            links=self._last_links,
+            resource_id=self.profile.default_resource_id,
+        )
+        payload = self.request_json(
+            method,
+            path,
+            require_auth=True,
+            json_body={"path": remote_path, "max_bytes": max_bytes},
+        )
+        resolved = self._resolve_task_or_result(payload, url=path)
+        result = resolved.get("result") if isinstance(resolved.get("result"), dict) else resolved
+        content = result.get("content")
+        if content is None:
+            content = result.get("output", "")
+        return str(content)
+
+    def list_dir(self, remote_path: str) -> list[dict[str, Any]]:
+        """List a remote directory via IRI v2 filesystem ls + task polling."""
+        method, path = route_for(
+            "filesystem_ls",
+            links=self._last_links,
+            resource_id=self.profile.default_resource_id,
+        )
+        payload = self.request_json(
+            method,
+            path,
+            require_auth=True,
+            json_body={"path": remote_path},
+        )
+        resolved = self._resolve_task_or_result(payload, url=path)
+        result = resolved.get("result") if isinstance(resolved.get("result"), dict) else resolved
+        entries = result.get("entries") or result.get("items") or []
+        if not isinstance(entries, list):
+            return []
+        return [dict(item) for item in entries if isinstance(item, dict)]
+
+    def stat_file(self, remote_path: str) -> dict[str, Any]:
+        """Inspect remote file metadata via IRI v2 filesystem stat + task polling."""
+        method, path = route_for(
+            "filesystem_stat",
+            links=self._last_links,
+            resource_id=self.profile.default_resource_id,
+        )
+        payload = self.request_json(
+            method,
+            path,
+            require_auth=True,
+            json_body={"path": remote_path},
+        )
+        resolved = self._resolve_task_or_result(payload, url=path)
+        result = resolved.get("result") if isinstance(resolved.get("result"), dict) else resolved
+        return dict(result)
+
+    def download_file(self, remote_path: str) -> bytes:
+        """Download a small remote file via IRI v2 filesystem download + task polling."""
+        method, path = route_for(
+            "filesystem_download",
+            links=self._last_links,
+            resource_id=self.profile.default_resource_id,
+        )
+        payload = self.request_json(
+            method,
+            path,
+            require_auth=True,
+            json_body={"path": remote_path},
+        )
+        resolved = self._resolve_task_or_result(payload, url=path)
+        result = resolved.get("result") if isinstance(resolved.get("result"), dict) else resolved
+        encoded = result.get("content_base64")
+        if isinstance(encoded, str):
+            return base64.b64decode(encoded.encode("ascii"))
+        text = result.get("content")
+        if isinstance(text, str):
+            return text.encode("utf-8")
+        return b""
+
 
 class SiteRegistry:
     """Registry of configured DOE IRI v2 sites and their SiteClient instances."""
@@ -427,7 +699,7 @@ class SiteRegistry:
                 "compiler_wrapper": "CC",
                 "mpi_launcher": "srun",
             },
-            capabilities=frozenset({"status", "account"}),
+            capabilities=frozenset({"status", "account", "compute", "filesystem", "task"}),
         )
         frontier_profile = SiteProfile(
             site_id="olcf-frontier-sim",
@@ -444,7 +716,7 @@ class SiteRegistry:
                 "compiler_wrapper": "hipcc",
                 "mpi_launcher": "srun",
             },
-            capabilities=frozenset({"status", "account"}),
+            capabilities=frozenset({"status", "account", "compute", "filesystem", "task"}),
         )
 
         perlmutter_app = create_mock_iri_app("nersc-perlmutter", "perlmutter", require_auth=False)
@@ -469,8 +741,15 @@ def collect_site_summaries(
     registry: SiteRegistry,
     *,
     include_status: bool = True,
+    repo: Optional[CatalogRepository] = None,
 ) -> list[SiteSummary]:
     """Collect SiteSummary snapshots across all registered sites, isolating per-site failures."""
+    active_counts: dict[str, int] = {}
+    if repo is not None and hasattr(repo, "list_operations"):
+        for op in repo.list_operations(limit=1000):
+            if op.state in ACTIVE_JOB_STATES:
+                active_counts[op.site_id] = active_counts.get(op.site_id, 0) + 1
+
     summaries: list[SiteSummary] = []
     for profile in registry.list_profiles():
         errors: list[str] = []
@@ -507,7 +786,7 @@ def collect_site_summaries(
                 profile=profile,
                 status=status,
                 allocations=allocations,
-                active_operations=0,
+                active_operations=active_counts.get(profile.site_id, 0),
                 error="; ".join(errors) if errors else None,
             )
         )

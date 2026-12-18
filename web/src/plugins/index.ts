@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { Jobs } from "../views/Jobs";
 import { Overview } from "../views/Overview";
 
 export interface WorkbenchTabPlugin {
@@ -21,6 +22,13 @@ export const workbenchPlugins: WorkbenchTabPlugin[] = [
     subtitle: "Dual-site IRI v2 health & allocations",
     badge: "IRI v2",
     component: Overview,
+  },
+  {
+    id: "jobs",
+    label: "Jobs & IRI",
+    subtitle: "Plan, Approve & Orchestrate",
+    badge: "HITL",
+    component: Jobs,
   },
 ];
 
