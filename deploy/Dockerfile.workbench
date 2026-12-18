@@ -1,0 +1,53 @@
+# Multi-stage NERSC Spin-compliant container for the CFO Workbench
+# Stage 1 builds the static React/Vite SPA into web/dist.
+# Stage 2 installs Python 3.12 + MDWFutils[cfo] and serves both the FastAPI
+# /api/v1 endpoints and the built web/dist bundle via uvicorn on port 8000
+# as a non-root user.
+
+FROM node:20-slim AS frontend-builder
+
+WORKDIR /src/web
+
+COPY web/package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+COPY web/index.html web/tsconfig.json web/vite.config.ts web/tailwind.config.js web/postcss.config.js ./
+COPY web/src ./src
+RUN npm run build
+
+
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    CFO_STATIC_DIR=/app/web/dist
+
+WORKDIR /app
+
+# Copy only package metadata and source (never config/*.env or secrets).
+COPY pyproject.toml README.md LICENSE ./
+COPY MDWFutils ./MDWFutils
+COPY config/cfo-sites.example.yaml ./config/cfo-sites.example.yaml
+
+RUN pip install --no-cache-dir ".[cfo]"
+
+# Copy compiled static React SPA from Stage 1.
+COPY --from=frontend-builder /src/web/dist /app/web/dist
+
+# Create a dedicated non-root user for NERSC Spin compliance (runAsNonRoot).
+RUN groupadd --gid 10001 cfo \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin cfo \
+    && chown -R cfo:cfo /app \
+    && chmod -R a+rX /app/web/dist
+
+USER 10001:10001
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"
+
+# Runs uvicorn serving the FastAPI Workbench API + built /app/web/dist SPA on port 8000.
+# Pass --offline-mock at runtime when running standalone without CFO_SITE_CONFIG.
+CMD ["cfo", "serve", "--host", "0.0.0.0", "--port", "8000"]

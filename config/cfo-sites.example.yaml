@@ -1,0 +1,38 @@
+# Example Cross-Facility Orchestrator (CFO) site configuration.
+# Copy to a local path and point CFO_SITE_CONFIG=/path/to/sites.yaml.
+# NEVER store literal Globus/bearer tokens in this file; only env var names.
+
+sites:
+  - site_id: nersc-perlmutter
+    facility_name: NERSC Perlmutter
+    iri_base_url: https://api.iri.nersc.gov
+    default_resource_id: perlmutter
+    auth_provider: globus_env
+    auth_token_env: CFO_GLOBUS_TOKEN_NERSC
+    globus_scope: https://auth.globus.org/scopes/ed3e577d-f7f3-4639-b96e-ff5a8445d699/iri_api
+    storage_roots:
+      project: /global/cfs/cdirs/m2986
+      scratch: /pscratch/sd/cosmon
+    toolchain_defaults:
+      gpu_arch: sm_80
+      compiler_wrapper: CC
+      mpi_launcher: srun
+    capabilities:
+      - status
+      - account
+
+  - site_id: olcf-frontier-sim
+    facility_name: OLCF Frontier (Simulated IRI v2)
+    iri_base_url: http://frontier-mock:8101
+    default_resource_id: frontier
+    auth_provider: none
+    storage_roots:
+      project: /lustre/orion/lgt104/proj-shared
+      scratch: /lustre/orion/lgt104/scratch/cosmon
+    toolchain_defaults:
+      gpu_arch: gfx90a
+      compiler_wrapper: hipcc
+      mpi_launcher: srun
+    capabilities:
+      - status
+      - account

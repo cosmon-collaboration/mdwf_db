@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+    color-scheme: light;
+  }
+
+  body {
+    min-block-size: 100dvb;
+    background-color: #f4f6fa;
+    color: #0f172a;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  button:focus-visible,
+  a:focus-visible {
+    outline: 2px solid #0270a8;
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .cfo-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cfo-site-card {
+    container: site-card / inline-size;
+    overflow: clip;
+  }
+
+  .cfo-allocation-metrics {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+  }
+
+  @container site-card (inline-size >= 420px) {
+    .cfo-allocation-metrics {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: baseline;
+    }
+  }
+
+  .cfo-grid-backdrop {
+    background-image:
+      linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
+  }
+}
