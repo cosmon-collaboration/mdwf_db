@@ -37,6 +37,9 @@ class USQCDBenchmarkParams(BaseModel):
     precision: Literal["double", "mixed"] = "mixed"
     rhs_batch: int = Field(default=8, ge=1)
     working_dir: Optional[str] = None
+    inject_failure: Optional[
+        Literal["GPU_OOM", "WALLTIME_LIMIT", "SOLVER_NONCONVERGENCE", "MPI_COMM_ERROR"]
+    ] = None
 
     @field_validator("lattice_volume", "ogeom")
     @classmethod
@@ -169,6 +172,7 @@ class USQCDBenchmarkPack:
             "rhs_batch": parsed.rhs_batch,
             "dataset_id": dataset.dataset_id if dataset else None,
             "build_id": build.build_id if build else None,
+            "inject_failure": parsed.inject_failure,
         }
         spec_slug = hashlib.sha256(
             json.dumps(canonical_seed, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -212,6 +216,7 @@ class USQCDBenchmarkPack:
             "binary_path": binary_path,
             "dataset_id": dataset.dataset_id if dataset else None,
             "build_id": build.build_id if build else None,
+            "inject_failure": parsed.inject_failure,
         }
         input_bytes = (json.dumps(input_doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
@@ -280,6 +285,18 @@ mv "$TMP_SPOOL" "$FINAL_SPOOL"
             "CFO_SPOOL_DIR": spool_dir,
         }
 
+        metadata: dict[str, Any] = {
+            "code_name": parsed.code_name,
+            "gpu_backend": gpu_backend,
+            "gpu_arch": gpu_arch,
+            "lattice_volume": parsed.lattice_volume,
+            "ogeom": parsed.ogeom,
+            "precision": parsed.precision,
+            "rhs_batch": parsed.rhs_batch,
+        }
+        if parsed.inject_failure is not None:
+            metadata["inject_failure"] = parsed.inject_failure
+
         spec = CanonicalJobSpec(
             job_kind="benchmark",
             pack_name=self.pack_name,
@@ -303,14 +320,6 @@ mv "$TMP_SPOOL" "$FINAL_SPOOL"
             stdout_path=stdout_path,
             stderr_path=stderr_path,
             spool_dir=spool_dir,
-            metadata={
-                "code_name": parsed.code_name,
-                "gpu_backend": gpu_backend,
-                "gpu_arch": gpu_arch,
-                "lattice_volume": parsed.lattice_volume,
-                "ogeom": parsed.ogeom,
-                "precision": parsed.precision,
-                "rhs_batch": parsed.rhs_batch,
-            },
+            metadata=metadata,
         )
         return spec, stage_items

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 import os
 from pathlib import Path
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
@@ -13,7 +13,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..backends.base import DatabaseBackend
-from .catalog import CatalogRepository, DatasetRecord, EventRecord, OperationRecord
+from .catalog import (
+    CatalogRepository,
+    DatasetRecord,
+    DefaultsRecord,
+    EventRecord,
+    LogEntryRecord,
+    OperationRecord,
+)
 from .cosmon_bridge import project_cosmon_ensembles
 from .exceptions import (
     CFOError,
@@ -23,6 +30,7 @@ from .exceptions import (
     SubmitGuardrailError,
 )
 from .jobs import JobPlan, JobState
+from .optimizer import OptimizationEngine
 from .orchestrator import JobOrchestrator
 from .packs import USQCDBenchmarkPack
 from .site import SiteRegistry, SiteSummary, collect_site_summaries
@@ -132,6 +140,86 @@ class IngestEventsResponse(BaseModel):
     duplicates: int = Field(..., ge=0)
 
 
+class BenchmarksResponse(BaseModel):
+    """Benchmark comparison response returned by GET /api/v1/benchmarks."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    benchmarks: list[dict[str, Any]]
+
+
+class DiagnoseLogsRequest(BaseModel):
+    """Log diagnosis and historical matching payload for POST /api/v1/logs/diagnose."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: Optional[str] = None
+    query: Optional[str] = None
+    error_class: Optional[str] = None
+    limit: int = Field(default=5, ge=1, le=100)
+
+
+class DiagnoseLogsResponse(BaseModel):
+    """Diagnosis, historical matches, and suggested patch returned by POST /api/v1/logs/diagnose."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    diagnosis: Optional[LogEntryRecord] = None
+    historical_matches: list[LogEntryRecord] = Field(default_factory=list)
+    suggested_patch: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProposeOptimizationRequest(BaseModel):
+    """Optimization proposal payload for POST /api/v1/optimize/propose."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope_key: str = Field(..., min_length=1)
+    site_id: str = Field(..., min_length=1)
+    pack_name: str = Field(..., min_length=1)
+    candidate_params: dict[str, Any]
+    rationale: str = ""
+    base_operation_id: Optional[str] = None
+
+
+class ProposeOptimizationResponse(BaseModel):
+    """Parameter diff and persisted PLANNED retry plan returned by POST /api/v1/optimize/propose."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    diff: dict[str, Any]
+    plan: JobPlan
+    operation: OperationRecord
+    rollback_version: Optional[int] = None
+
+
+class PromoteDefaultsRequest(BaseModel):
+    """Run-bound defaults promotion payload for POST /api/v1/defaults/promote."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope_key: str = Field(..., min_length=1)
+    operation_id: str = Field(..., min_length=1)
+    benchmark_id: str = Field(..., min_length=1)
+    rationale: str = ""
+
+
+class PromoteDefaultsResponse(BaseModel):
+    """Promoted DefaultsRecord returned by POST /api/v1/defaults/promote."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    defaults: DefaultsRecord
+
+
+class EventsResponse(BaseModel):
+    """Activity and telemetry events returned by GET /api/v1/events."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    events: list[EventRecord]
+
+
 def _merge_datasets(
     repo: CatalogRepository,
     *,
@@ -174,6 +262,8 @@ def create_workbench_app(
         StorageStagingService(),
         [USQCDBenchmarkPack()],
     )
+    log_diagnosis = active_orchestrator.log_diagnosis
+    optimizer = OptimizationEngine(repo, active_orchestrator, log_diagnosis)
 
     @app.get("/api/v1/health", response_model=HealthResponse)
     def get_health() -> dict[str, Any]:
@@ -282,6 +372,90 @@ def create_workbench_app(
         ingested = repo.ingest_events(body.events)
         duplicates = len(body.events) - ingested
         return IngestEventsResponse(ingested=ingested, duplicates=duplicates).model_dump(mode="json")
+
+    @app.get("/api/v1/benchmarks", response_model=BenchmarksResponse)
+    def get_benchmarks(
+        code_name: Optional[str] = None,
+        site_id: Optional[str] = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        rows = optimizer.compare_benchmarks(
+            code_name=code_name,
+            site_ids=[site_id] if site_id else None,
+            limit=limit,
+        )
+        return BenchmarksResponse(benchmarks=rows).model_dump(mode="json")
+
+    @app.post("/api/v1/logs/diagnose", response_model=DiagnoseLogsResponse)
+    def diagnose_logs(body: DiagnoseLogsRequest) -> dict[str, Any]:
+        if body.operation_id is not None and repo.get_operation(body.operation_id) is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Unknown operation_id: {body.operation_id!r}",
+            )
+        try:
+            result = log_diagnosis.diagnose(
+                operation_id=body.operation_id,
+                query=body.query,
+                error_class=body.error_class,
+                limit=body.limit,
+            )
+        except CFOError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return DiagnoseLogsResponse(
+            diagnosis=result["diagnosis"],
+            historical_matches=result["historical_matches"],
+            suggested_patch=result["suggested_patch"],
+        ).model_dump(mode="json")
+
+    @app.post("/api/v1/optimize/propose", response_model=ProposeOptimizationResponse)
+    def propose_optimization(body: ProposeOptimizationRequest) -> dict[str, Any]:
+        try:
+            proposal = optimizer.propose_optimization(
+                body.scope_key,
+                body.site_id,
+                body.pack_name,
+                body.candidate_params,
+                body.rationale,
+                base_operation_id=body.base_operation_id,
+            )
+        except (CompatibilityMismatchError, CatalogConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CFOError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if proposal["operation"] is None:
+            raise HTTPException(status_code=500, detail="Proposed operation missing after persist.")
+        return ProposeOptimizationResponse(
+            diff=proposal["diff"],
+            plan=proposal["plan"],
+            operation=proposal["operation"],
+            rollback_version=proposal["rollback_version"],
+        ).model_dump(mode="json")
+
+    @app.post("/api/v1/defaults/promote", response_model=PromoteDefaultsResponse)
+    def promote_defaults(body: PromoteDefaultsRequest) -> dict[str, Any]:
+        try:
+            promoted = optimizer.promote_defaults(
+                body.scope_key,
+                body.operation_id,
+                body.benchmark_id,
+                body.rationale,
+            )
+        except CatalogConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CFOError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return PromoteDefaultsResponse(defaults=promoted).model_dump(mode="json")
+
+    @app.get("/api/v1/events", response_model=EventsResponse)
+    def get_events(
+        source: Optional[Literal["spool", "mcp"]] = None,
+        operation_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        events = repo.list_events(source=source, operation_id=operation_id, limit=limit)
+        return EventsResponse(events=events).model_dump(mode="json")
 
     if static_dir is not None and static_dir.is_dir():
         resolved_root = static_dir.resolve()

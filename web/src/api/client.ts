@@ -1,11 +1,21 @@
 import type {
+  BenchmarksResponse,
   DatasetsResponse,
+  DiagnoseLogsRequest,
+  DiagnoseLogsResponse,
+  EventsResponse,
   HealthResponse,
+  ListBenchmarksParams,
   ListDatasetsParams,
+  ListEventsParams,
   ListOperationsParams,
   OperationsResponse,
   PlanJobRequest,
   PlanJobResponse,
+  PromoteDefaultsRequest,
+  PromoteDefaultsResponse,
+  ProposeOptimizationRequest,
+  ProposeOptimizationResponse,
   SitesResponse,
   SubmitJobRequest,
   SubmitJobResponse,
@@ -113,7 +123,7 @@ async function requestJson<T>(
 
 function appendQueryParams(
   basePath: string,
-  params: Record<string, string | boolean | undefined>,
+  params: Record<string, string | number | boolean | undefined>,
 ): string {
   const searchParams = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -122,6 +132,10 @@ function appendQueryParams(
     }
     if (typeof value === "boolean") {
       searchParams.set(key, value ? "true" : "false");
+    } else if (typeof value === "number") {
+      if (Number.isFinite(value)) {
+        searchParams.set(key, String(value));
+      }
     } else if (value.length > 0) {
       searchParams.set(key, value);
     }
@@ -195,6 +209,63 @@ export function syncOperation(
   });
 }
 
+export function fetchBenchmarks(
+  params?: ListBenchmarksParams,
+  signal?: AbortSignal,
+): Promise<BenchmarksResponse> {
+  const path = appendQueryParams("/api/v1/benchmarks", {
+    code_name: params?.code_name,
+    site_id: params?.site_id,
+    limit: params?.limit,
+  });
+  return requestJson<BenchmarksResponse>(path, { signal });
+}
+
+export function diagnoseLogs(
+  request: DiagnoseLogsRequest,
+  signal?: AbortSignal,
+): Promise<DiagnoseLogsResponse> {
+  return requestJson<DiagnoseLogsResponse>("/api/v1/logs/diagnose", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function proposeOptimization(
+  request: ProposeOptimizationRequest,
+  signal?: AbortSignal,
+): Promise<ProposeOptimizationResponse> {
+  return requestJson<ProposeOptimizationResponse>("/api/v1/optimize/propose", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function promoteDefaults(
+  request: PromoteDefaultsRequest,
+  signal?: AbortSignal,
+): Promise<PromoteDefaultsResponse> {
+  return requestJson<PromoteDefaultsResponse>("/api/v1/defaults/promote", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function fetchEvents(
+  params?: ListEventsParams,
+  signal?: AbortSignal,
+): Promise<EventsResponse> {
+  const path = appendQueryParams("/api/v1/events", {
+    source: params?.source,
+    operation_id: params?.operation_id,
+    limit: params?.limit,
+  });
+  return requestJson<EventsResponse>(path, { signal });
+}
+
 export const apiClient = {
   fetchHealth,
   fetchSites,
@@ -203,4 +274,9 @@ export const apiClient = {
   planJob,
   submitJob,
   syncOperation,
+  fetchBenchmarks,
+  diagnoseLogs,
+  proposeOptimization,
+  promoteDefaults,
+  fetchEvents,
 };

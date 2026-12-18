@@ -13,7 +13,9 @@ except ImportError:  # mcp >= 2.0 renamed FastMCP to MCPServer
 from ..backends.base import DatabaseBackend
 from .catalog import CatalogRepository, DatasetRecord, EventRecord
 from .cosmon_bridge import project_cosmon_ensembles
-from .exceptions import SubmitGuardrailError
+from .exceptions import CFOError, SubmitGuardrailError
+from .log_diagnosis import extract_pack_params
+from .optimizer import OptimizationEngine, canonical_scope_key
 from .orchestrator import JobOrchestrator
 from .packs import USQCDBenchmarkPack
 from .site import SiteRegistry, collect_site_summaries
@@ -35,6 +37,8 @@ def create_mcp_server(
         StorageStagingService(),
         [USQCDBenchmarkPack()],
     )
+    log_diagnosis = active_orchestrator.log_diagnosis
+    optimizer = OptimizationEngine(repo, active_orchestrator, log_diagnosis)
 
     @server.tool()
     def cfo_list_sites(include_status: bool = True) -> dict[str, Any]:
@@ -200,5 +204,101 @@ def create_mcp_server(
             ]
         )
         return {"operation": op.model_dump(mode="json")}
+
+    @server.tool()
+    def cfo_diagnose_and_propose(operation_id: str, rationale: str = "") -> dict[str, Any]:
+        """Classify a failed operation's log, find historical matches, and plan a patched retry."""
+        op = repo.get_operation(operation_id)
+        if op is None:
+            raise CFOError(f"Unknown operation_id: {operation_id!r}")
+        if op.plan is None:
+            raise CFOError(f"Operation {operation_id!r} has no JobPlan to derive retry parameters.")
+
+        diag_result = log_diagnosis.diagnose(operation_id=operation_id, limit=5)
+        diagnosis = diag_result["diagnosis"]
+        historical_matches = diag_result["historical_matches"]
+        suggested_patch = dict(diag_result["suggested_patch"] or {})
+
+        candidate_params = extract_pack_params(op, include_inject_failure=False)
+        candidate_params.update(suggested_patch)
+        candidate_params["inject_failure"] = None
+
+        code_name = str(candidate_params.get("code_name") or "grid")
+        scope_key = canonical_scope_key(op.pack_name, op.site_id, code_name)
+        benchmark_comparison = optimizer.compare_benchmarks(code_name=code_name, limit=10)
+
+        proposal = optimizer.propose_optimization(
+            scope_key,
+            op.site_id,
+            op.pack_name,
+            candidate_params,
+            rationale or f"Auto-diagnosis patch for {operation_id}",
+            base_operation_id=operation_id,
+            dataset_id=op.dataset_id,
+            build_id=op.build_id,
+        )
+        proposed_plan = proposal["plan"]
+        proposed_op = proposal["operation"]
+
+        repo.ingest_events(
+            [
+                EventRecord(
+                    source="mcp",
+                    event_type="tool_call",
+                    site_id=op.site_id,
+                    operation_id=proposed_op.operation_id if proposed_op is not None else operation_id,
+                    payload={
+                        "tool": "cfo_diagnose_and_propose",
+                        "failed_operation_id": operation_id,
+                        "error_class": diagnosis.error_class if diagnosis is not None else "UNKNOWN",
+                        "proposed_plan_id": proposed_plan.plan_id,
+                        "diff": proposal["diff"],
+                    },
+                )
+            ]
+        )
+        return {
+            "diagnosis": diagnosis.model_dump(mode="json") if diagnosis is not None else None,
+            "historical_matches": [m.model_dump(mode="json") for m in historical_matches],
+            "benchmark_comparison": benchmark_comparison,
+            "diff": proposal["diff"],
+            "plan": proposed_plan.model_dump(mode="json"),
+            "operation": proposed_op.model_dump(mode="json") if proposed_op is not None else None,
+            "rollback_version": proposal["rollback_version"],
+        }
+
+    @server.tool()
+    def cfo_promote_defaults(
+        scope_key: str,
+        operation_id: str,
+        benchmark_id: str,
+        rationale: str,
+    ) -> dict[str, Any]:
+        """Promote validated benchmark params_used into versioned cfo_defaults."""
+        promoted = optimizer.promote_defaults(
+            scope_key,
+            operation_id,
+            benchmark_id,
+            rationale,
+        )
+        site_part = scope_key.split(":")[1] if ":" in scope_key else None
+        repo.ingest_events(
+            [
+                EventRecord(
+                    source="mcp",
+                    event_type="tool_call",
+                    site_id=site_part,
+                    operation_id=operation_id,
+                    payload={
+                        "tool": "cfo_promote_defaults",
+                        "scope_key": scope_key,
+                        "benchmark_id": benchmark_id,
+                        "version": promoted.version,
+                        "source_validation_id": promoted.source_validation_id,
+                    },
+                )
+            ]
+        )
+        return {"defaults": promoted.model_dump(mode="json")}
 
     return server

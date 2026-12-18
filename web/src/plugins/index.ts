@@ -1,4 +1,6 @@
 import type { ComponentType } from "react";
+import { AIDiagnosis } from "../views/AIDiagnosis";
+import { Benchmarks } from "../views/Benchmarks";
 import { Jobs } from "../views/Jobs";
 import { Overview } from "../views/Overview";
 
@@ -29,6 +31,20 @@ export const workbenchPlugins: WorkbenchTabPlugin[] = [
     subtitle: "Plan, Approve & Orchestrate",
     badge: "HITL",
     component: Jobs,
+  },
+  {
+    id: "benchmarks",
+    label: "Benchmarks",
+    subtitle: "Cross-facility GFLOP/s & defaults",
+    badge: "USQCD",
+    component: Benchmarks,
+  },
+  {
+    id: "ai-diagnosis",
+    label: "AI Diagnosis",
+    subtitle: "Log diagnosis, validation & telemetry",
+    badge: "MCP",
+    component: AIDiagnosis,
   },
 ];
 

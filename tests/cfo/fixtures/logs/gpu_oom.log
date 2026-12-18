@@ -1,0 +1,6 @@
+[2026-12-18T14:22:01Z] Grid DWF WilsonFermion5D benchmark starting on nid001234 (4x A100 40GB)
+[2026-12-18T14:22:03Z] Lattice volume=24.24.24.64 ogeom=1.2.2.4 precision=mixed rhs_batch=8
+[2026-12-18T14:22:05Z] Allocating multi-RHS propagator vectors (n_rhs=8, Ls=16)...
+[2026-12-18T14:22:06Z] FATAL: CUDA out of memory (cudaErrorMemoryAllocation: out of memory allocating 4294967296 bytes on device 0)
+[2026-12-18T14:22:06Z] Grid::MemoryManager::Allocate failed: aborting rank 0
+srun: error: nid001234: task 0: Exited with exit code 137

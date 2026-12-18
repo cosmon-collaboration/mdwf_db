@@ -51,6 +51,7 @@ local_test/
 test_hmc_xml/
 /scripts/oneoff/
 *.log
+!tests/cfo/fixtures/logs/*.log
 
 # Spin Web Workbench (Vite/React)
 web/node_modules/

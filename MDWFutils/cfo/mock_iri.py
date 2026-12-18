@@ -206,8 +206,63 @@ def create_mock_iri_app(
             "_links": {"self": {"href": f"/api/v2/task/{task_id}"}},
         }
 
+    def _emit_synthetic_failure_stderr(job: dict[str, Any], failure_kind: str) -> int:
+        spec = job.get("spec", {})
+        metadata = spec.get("metadata", {})
+        attributes = spec.get("attributes", {})
+        stderr_path = spec.get("stderr_path")
+        vol = str(metadata.get("lattice_volume") or "24.24.24.64")
+        ogeom = str(metadata.get("ogeom") or "1.2.2.4")
+        rhs_batch = int(metadata.get("rhs_batch") or 8)
+        code_name = str(metadata.get("code_name") or "grid")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        is_frontier = "frontier" in site_id.lower() or "frontier" in resource_id.lower()
+
+        if failure_kind == "GPU_OOM":
+            err_detail = (
+                "FATAL: HIP out of memory (hipErrorOutOfMemory: out of device memory)"
+                if is_frontier
+                else "FATAL: CUDA out of memory (cudaErrorMemoryAllocation: out of memory allocating 4294967296 bytes on device 0)"
+            )
+            content = (
+                f"[{now_iso}] {code_name} benchmark site={site_id} volume={vol} ogeom={ogeom} rhs_batch={rhs_batch}\n"
+                f"[{now_iso}] {err_detail}\n"
+                "srun: error: nid001234: task 0: Exited with exit code 137\n"
+            )
+            exit_code = 137
+        elif failure_kind == "WALLTIME_LIMIT":
+            walltime_m = int(attributes.get("walltime_minutes") or 30)
+            content = (
+                f"[{now_iso}] {code_name} benchmark walltime_minutes={walltime_m}\n"
+                f"slurmstepd: error: *** JOB {job['job_id']} ON nid002104 CANCELLED AT {now_iso} DUE TO TIME LIMIT ***\n"
+                "srun: error: nid002104: tasks 0-7: Terminated\n"
+            )
+            exit_code = 143
+        elif failure_kind == "SOLVER_NONCONVERGENCE":
+            content = (
+                f"[{now_iso}] {code_name} mixed-precision inverter starting\n"
+                f"[{now_iso}] ERROR: CG failed to converge after 1000 iterations (residual=NaN)\n"
+                f"[{now_iso}] Aborting inverter step; did not converge within max_iter=1000\n"
+                "srun: error: nid001888: task 0: Exited with exit code 2\n"
+            )
+            exit_code = 2
+        else:
+            content = (
+                f"[{now_iso}] Initializing Cray MPICH + OFI libfabric transport\n"
+                f"[{now_iso}] MPICH ERROR: libfabric OFI fi_cq_readerr failed\n"
+                f"[{now_iso}] MPICH PMI_Abort(1, N/A): application called MPI_Abort - process 3\n"
+                "srun: error: nid004012: task 3: Exited with exit code 1\n"
+            )
+            exit_code = 1
+
+        if isinstance(stderr_path, str) and stderr_path.strip():
+            _fs_write(stderr_path, content.encode("utf-8"), mode="0644")
+        return exit_code
+
     def _emit_synthetic_spool(job: dict[str, Any]) -> None:
-        metadata = job.get("spec", {}).get("metadata", {})
+        spec = job.get("spec", {})
+        metadata = spec.get("metadata", {})
+        attributes = spec.get("attributes", {})
         spool_dir = metadata.get("spool_dir")
         if not isinstance(spool_dir, str) or not spool_dir.strip():
             return
@@ -215,6 +270,49 @@ def create_mock_iri_app(
         spool_path = posixpath.join(_norm_virtual_path(spool_dir), f"{event_id}.json")
         if _fs_read(spool_path) is not None:
             return
+
+        code_name = str(metadata.get("code_name") or "grid")
+        problem_size = str(metadata.get("lattice_volume") or "24.24.24.64")
+        ogeom = str(metadata.get("ogeom") or "1.2.2.4")
+        nodes = int(attributes.get("node_count") or metadata.get("nodes") or 1)
+        gpus_per_node = int(attributes.get("gpus_per_node") or metadata.get("gpus_per_node") or 4)
+        gpu_count = max(0, nodes * gpus_per_node)
+        rhs_batch = int(metadata.get("rhs_batch") or 8)
+        precision = str(metadata.get("precision") or "mixed")
+        walltime_minutes = int(attributes.get("walltime_minutes") or 30)
+        queue_or_qos = str(attributes.get("queue_name") or "regular")
+        account = str(attributes.get("account") or ("lgt104" if "frontier" in site_id.lower() else "m2986"))
+
+        base_per_gpu = 450.0 if ("frontier" in site_id.lower() or "frontier" in resource_id.lower()) else 410.0
+        precision_factor = 1.0 if precision == "mixed" else 0.62
+        code_factor = {"grid": 1.0, "quda": 1.12, "wit": 0.95}.get(code_name, 1.0)
+        rhs_factor = 1.18 if rhs_batch <= 4 else (1.0 if rhs_batch <= 8 else 0.92)
+        effective_gpus = max(1, gpu_count)
+        throughput_gflops = round(
+            base_per_gpu * effective_gpus * precision_factor * code_factor * rhs_factor,
+            2,
+        )
+        wall_seconds = round(max(1.5, 24000.0 / max(throughput_gflops, 1.0)), 3)
+        time_to_solution_s = wall_seconds
+        memory_hwm_gb = round(
+            6.5 + 3.2 * rhs_batch + (2.0 if precision == "double" else 0.0),
+            2,
+        )
+        solver_iterations = 420 if precision == "mixed" else 310
+
+        params_used = {
+            "code_name": code_name,
+            "lattice_volume": problem_size,
+            "ogeom": ogeom,
+            "nodes": nodes,
+            "gpus_per_node": gpus_per_node,
+            "walltime_minutes": walltime_minutes,
+            "queue_or_qos": queue_or_qos,
+            "account": account,
+            "precision": precision,
+            "rhs_batch": rhs_batch,
+        }
+
         event_doc = {
             "event_id": event_id,
             "source": "spool",
@@ -225,8 +323,19 @@ def create_mock_iri_app(
                 "facility_job_id": job["job_id"],
                 "pack_name": metadata.get("pack_name"),
                 "status": "completed",
-                "wall_seconds": 12.4,
-                "throughput_gflops": 1840.5,
+                "code_name": code_name,
+                "problem_size": problem_size,
+                "lattice_volume": problem_size,
+                "nodes": nodes,
+                "gpus_per_node": gpus_per_node,
+                "gpu_count": gpu_count,
+                "wall_seconds": wall_seconds,
+                "throughput_gflops": throughput_gflops,
+                "time_to_solution_s": time_to_solution_s,
+                "memory_hwm_gb": memory_hwm_gb,
+                "solver_iterations": solver_iterations,
+                "plaquette": 0.58412,
+                "params_used": params_used,
             },
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -407,11 +516,21 @@ def create_mock_iri_app(
                 job["polls"] += 1
                 if auto_complete_after_polls > 0 and job["polls"] >= auto_complete_after_polls:
                     now_iso = datetime.now(timezone.utc).isoformat()
-                    job["state"] = "COMPLETED"
-                    job["exit_code"] = 0
                     job["started_at"] = job["started_at"] or now_iso
                     job["ended_at"] = now_iso
-                    _emit_synthetic_spool(job)
+                    inject_failure = job.get("spec", {}).get("metadata", {}).get("inject_failure")
+                    if inject_failure in {
+                        "GPU_OOM",
+                        "WALLTIME_LIMIT",
+                        "SOLVER_NONCONVERGENCE",
+                        "MPI_COMM_ERROR",
+                    }:
+                        job["state"] = "TIMEOUT" if inject_failure == "WALLTIME_LIMIT" else "FAILED"
+                        job["exit_code"] = _emit_synthetic_failure_stderr(job, str(inject_failure))
+                    else:
+                        job["state"] = "COMPLETED"
+                        job["exit_code"] = 0
+                        _emit_synthetic_spool(job)
                 elif job["state"] == "QUEUED":
                     job["state"] = "RUNNING"
                     job["started_at"] = job["started_at"] or datetime.now(timezone.utc).isoformat()

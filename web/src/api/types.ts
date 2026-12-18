@@ -162,6 +162,27 @@ export interface JobPlan {
   created_at: string;
 }
 
+export interface ValidationCheck {
+  name: string;
+  passed: boolean;
+  observed: unknown;
+  threshold: unknown;
+  message: string;
+}
+
+export interface ValidationReport {
+  validation_id: string;
+  operation_id: string;
+  dataset_id: string | null;
+  passed: boolean;
+  checks: ValidationCheck[];
+  created_at: string;
+}
+
+export type OperationValidationState =
+  | ValidationReport
+  | (Pick<ValidationReport, "passed"> & Partial<ValidationReport>);
+
 export interface OperationRecord {
   operation_id: string;
   site_id: string;
@@ -174,7 +195,7 @@ export interface OperationRecord {
   pack_name: string;
   state: JobState;
   plan: JobPlan | null;
-  validation: Record<string, unknown> | null;
+  validation: OperationValidationState | null;
   diagnosis_id: string | null;
   result_summary: Record<string, unknown>;
   error: string | null;
@@ -222,4 +243,135 @@ export interface SubmitJobResponse {
 
 export interface SyncOperationResponse {
   operation: OperationRecord;
+}
+
+export interface BenchmarkComparisonRow {
+  benchmark_id: string;
+  operation_id: string;
+  site_id: string;
+  build_id: string | null;
+  code_name: string;
+  problem_size: string;
+  node_count: number;
+  gpu_count: number;
+  wall_seconds: number;
+  throughput_gflops: number;
+  time_to_solution_s: number;
+  memory_hwm_gb: number;
+  solver_iterations: number;
+  params_used: Record<string, unknown>;
+  metrics_json: Record<string, unknown>;
+  recorded_at: string;
+  speedup_vs_baseline: number;
+  scope_key: string;
+  validation_passed: boolean;
+  validation_id: string | null;
+}
+
+export interface BenchmarksResponse {
+  benchmarks: BenchmarkComparisonRow[];
+}
+
+export interface ListBenchmarksParams {
+  code_name?: string;
+  site_id?: string;
+  limit?: number;
+}
+
+export type LogStream = "stdout" | "stderr" | "solver";
+
+export type LogSeverity = "info" | "warn" | "error" | "fatal";
+
+export interface LogEntryRecord {
+  log_id: string;
+  operation_id: string;
+  site_id: string;
+  stream: LogStream;
+  error_class: string;
+  severity: LogSeverity;
+  summary: string;
+  excerpt: string;
+  suggested_fix: string;
+  suggested_patch: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface DiagnoseLogsRequest {
+  operation_id?: string;
+  query?: string;
+  error_class?: string;
+  limit?: number;
+}
+
+export interface DiagnoseLogsResponse {
+  diagnosis: LogEntryRecord | null;
+  historical_matches: LogEntryRecord[];
+  suggested_patch: Record<string, unknown>;
+}
+
+export interface ProposeOptimizationRequest {
+  scope_key: string;
+  site_id: string;
+  pack_name: string;
+  candidate_params: Record<string, unknown>;
+  rationale: string;
+  base_operation_id?: string | null;
+}
+
+export interface ParamDiffEntry {
+  before: unknown;
+  after: unknown;
+}
+
+export interface ProposeOptimizationResponse {
+  diff: Record<string, ParamDiffEntry>;
+  plan: JobPlan;
+  operation: OperationRecord;
+  rollback_version: number | null;
+}
+
+export interface PromoteDefaultsRequest {
+  scope_key: string;
+  operation_id: string;
+  benchmark_id: string;
+  rationale: string;
+}
+
+export interface DefaultsRecord {
+  scope_key: string;
+  version: number;
+  is_active: boolean;
+  params: Record<string, unknown>;
+  source_benchmark_id: string;
+  source_operation_id: string;
+  source_validation_id: string;
+  previous_version: number | null;
+  rationale: string;
+  promoted_at: string;
+}
+
+export interface PromoteDefaultsResponse {
+  defaults: DefaultsRecord;
+}
+
+export type EventSource = "spool" | "mcp";
+
+export interface EventRecord {
+  event_id: string;
+  source: EventSource;
+  event_type: string;
+  site_id: string | null;
+  operation_id: string | null;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface EventsResponse {
+  events: EventRecord[];
+}
+
+export interface ListEventsParams {
+  source?: EventSource;
+  operation_id?: string;
+  limit?: number;
 }

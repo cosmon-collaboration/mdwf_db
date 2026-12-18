@@ -1,0 +1,4 @@
+[2026-12-18T14:35:02Z] Initializing Cray MPICH + OFI libfabric GPU-direct RDMA transport
+[2026-12-18T14:35:04Z] MPICH ERROR: libfabric OFI fi_cq_readerr failed (errno=-5, CXI rx match list overflow)
+[2026-12-18T14:35:04Z] MPICH PMI_Abort(1, N/A): application called MPI_Abort(MPI_COMM_WORLD, 1) - process 3
+srun: error: nid004012: task 3: Exited with exit code 1
