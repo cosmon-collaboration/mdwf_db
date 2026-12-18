@@ -193,7 +193,9 @@ def test_validation_fails_on_bad_hmc_acceptance_and_dh_and_bad_checksum() -> Non
     assert by_name["artifact_checksums"].passed is False
     assert by_name["hmc_acceptance_and_dh"].passed is False
 
-    # Passing HMC with custom threshold override and valid checksums
+    # Passing HMC with custom threshold override, valid checksums, and matching dataset/build
+    repo.upsert_dataset(_dataset())
+    repo.upsert_build(_build())
     op_ok = repo.upsert_operation(_make_operation(op_id="op-val-2"))
     report_ok = engine.validate_operation(
         op_ok,
@@ -201,3 +203,66 @@ def test_validation_fails_on_bad_hmc_acceptance_and_dh_and_bad_checksum() -> Non
         thresholds={"min_acceptance": 0.50, "max_dh": 7.0},
     )
     assert report_ok.passed is True
+
+
+def test_validation_rejects_empty_results_unverified_bindings_bad_strings_and_nan_thresholds() -> None:
+    repo = FakeCatalogRepository()
+    engine = ValidationEngine(repo)
+
+    # 1. Empty metrics cannot pass validation vacuously
+    op_empty = repo.upsert_operation(_make_operation(op_id="op-empty", dataset_id=None, build_id=None))
+    empty_report = engine.validate_operation(op_empty, metrics={})
+    assert empty_report.passed is False
+    assert {c.name: c.passed for c in empty_report.checks}["numeric_stability"] is False
+
+    # 2. Missing or mismatched dataset/build records fail binding verification
+    op_bound = repo.upsert_operation(_make_operation(op_id="op-bound"))
+    missing_refs = engine.validate_operation(op_bound, metrics={"throughput_gflops": 1800.0})
+    assert missing_refs.passed is False
+    assert {c.name: c.passed for c in missing_refs.checks}["compatibility_fingerprint"] is False
+
+    wrong_ds = DatasetRecord(
+        dataset_id="ds-wrong",
+        name="wrong",
+        workspace="cosmon",
+        pack_schema="cosmon.mobius_dwf",
+        compatibility_fingerprint="dwf-24x64-Ls16",
+    )
+    wrong_ref_report = engine.validate_operation(
+        op_bound,
+        dataset=wrong_ds,
+        build=_build(),
+        metrics={"throughput_gflops": 1800.0},
+    )
+    assert wrong_ref_report.passed is False
+    assert wrong_ref_report.dataset_id == "ds-1"
+    assert {c.name: c.passed for c in wrong_ref_report.checks}["compatibility_fingerprint"] is False
+
+    # 3. Malformed artifact_checksums declaration type fails
+    op_free = repo.upsert_operation(_make_operation(op_id="op-free", dataset_id=None, build_id=None))
+    bad_chk = engine.validate_operation(
+        op_free,
+        metrics={"throughput_gflops": 1800.0, "artifact_checksums": "not-a-checksum"},
+    )
+    assert bad_chk.passed is False
+    assert {c.name: c.passed for c in bad_chk.checks}["artifact_checksums"] is False
+
+    # 4. Overflow numeric string ("1e309") and non-numeric metric string fail
+    overflow_report = engine.validate_operation(
+        op_free,
+        metrics={"plaquette": "1e309", "throughput_gflops": "not-a-number"},
+    )
+    assert overflow_report.passed is False
+    obs = {c.name: c.observed for c in overflow_report.checks}["numeric_stability"]
+    assert "plaquette" in obs
+    assert "throughput_gflops" in obs
+
+    # 5. NaN HMC thresholds cannot disable bounds
+    nan_thresh_report = engine.validate_operation(
+        op_free,
+        metrics={"acceptance_rate": 0.01, "max_abs_dh": 1000.0},
+        thresholds={"min_acceptance": float("nan"), "max_dh": float("nan")},
+    )
+    assert nan_thresh_report.passed is False
+    assert {c.name: c.passed for c in nan_thresh_report.checks}["hmc_acceptance_and_dh"] is False
+    assert json.dumps(nan_thresh_report.model_dump(mode="json"))

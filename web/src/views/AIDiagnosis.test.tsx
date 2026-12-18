@@ -54,8 +54,10 @@ const FAILED_OOM_PLAN: JobPlan = {
     spool_dir: "/pscratch/sd/cosmon/cfo/op-pm-oom-001/.cfo_spool",
     metadata: {
       code_name: "grid",
+      lattice_volume: "24.24.24.64",
       params_used: {
         code_name: "grid",
+        lattice_volume: "24.24.24.64",
         ogeom: "1.2.2.4",
         rhs_batch: 16,
         precision: "mixed",
@@ -345,9 +347,15 @@ describe("AI Diagnosis & Validation Studio (Slice 2 View 4)", () => {
       base_operation_id: "op-pm-oom-001",
       candidate_params: {
         code_name: "grid",
+        lattice_volume: "24.24.24.64",
         ogeom: "1.2.2.2",
         rhs_batch: 8,
         precision: "mixed",
+        nodes: 2,
+        gpus_per_node: 4,
+        walltime_minutes: 30,
+        queue_or_qos: "regular",
+        account: "m2986_g",
       },
     });
     expect(

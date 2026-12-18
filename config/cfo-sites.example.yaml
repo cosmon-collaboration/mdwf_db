@@ -17,6 +17,16 @@ sites:
       gpu_arch: sm_80
       compiler_wrapper: CC
       mpi_launcher: srun
+    resource_limits:
+      max_nodes: 128
+      max_gpus_per_node: 4
+      max_walltime_minutes: 720
+      allowed_queues:
+        - regular
+        - debug
+        - shared
+        - premium
+        - preempt
     capabilities:
       - status
       - account
@@ -33,6 +43,14 @@ sites:
       gpu_arch: gfx90a
       compiler_wrapper: hipcc
       mpi_launcher: srun
+    resource_limits:
+      max_nodes: 256
+      max_gpus_per_node: 8
+      max_walltime_minutes: 720
+      allowed_queues:
+        - batch
+        - debug
+        - regular
     capabilities:
       - status
       - account

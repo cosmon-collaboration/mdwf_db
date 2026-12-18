@@ -23,12 +23,14 @@ _WALLTIME_RE = re.compile(
     re.IGNORECASE,
 )
 _SOLVER_RE = re.compile(
-    r"(?:CG\s+failed\s+to\s+converge|did\s+not\s+converge|residual\s*[:=]?\s*NaN|"
-    r"solver\s+.*?not\s+converge)",
+    r"(?:CG\s+failed\s+to\s+converge|did\s+not\s+converge|residual[^\n]*\bNaN\b|"
+    r"solver[^\n]*not\s+converge)",
     re.IGNORECASE,
 )
 _MPI_RE = re.compile(
-    r"(?:PMI_Abort|NCCL\s+error|\bOFI\b|libfabric|\bMPICH\b|MPI_ERR_)",
+    r"(?:PMI_Abort|MPI_Abort|MPI_ERR_|NCCL\s+error|"
+    r"(?:MPICH|libfabric|\bOFI\b|fi_cq_readerr)[^\n]{0,80}(?:error|fail(?:ed|ure)?|abort|overflow|errno|fatal|timeout)|"
+    r"(?:error|fail(?:ed|ure)?|abort|fatal)[^\n]{0,80}(?:MPICH|libfabric|\bOFI\b|NCCL))",
     re.IGNORECASE,
 )
 
@@ -61,13 +63,37 @@ def extract_pack_params(
     return params
 
 
-def _halve_largest_ogeom(ogeom: str) -> str:
+def _reduce_ogeom_safely(
+    ogeom: str,
+    lattice_volume: Optional[str] = None,
+) -> str:
+    """Reduce the largest 4D ogeom extent to a valid divisor of the corresponding lattice extent."""
     parts = [int(p) for p in ogeom.strip().split(".")]
     if len(parts) != 4:
         return "1.1.2.4"
+
+    vol_parts: Optional[list[int]] = None
+    if isinstance(lattice_volume, str) and lattice_volume.strip():
+        raw_vol = lattice_volume.strip().split(".")
+        if len(raw_vol) == 4 and all(tok.isdigit() and int(tok) > 0 for tok in raw_vol):
+            vol_parts = [int(tok) for tok in raw_vol]
+
     max_idx = max(range(4), key=lambda idx: parts[idx])
-    if parts[max_idx] > 1:
-        parts[max_idx] = max(1, parts[max_idx] // 2)
+    current_val = parts[max_idx]
+    if current_val > 1:
+        if vol_parts is not None:
+            extent = vol_parts[max_idx]
+            target = current_val // 2
+            divisors = [d for d in range(current_val - 1, 0, -1) if extent % d == 0]
+            if target in divisors:
+                parts[max_idx] = target
+            elif divisors:
+                parts[max_idx] = divisors[0]
+            else:
+                parts[max_idx] = 1
+        else:
+            divisors = [d for d in range(current_val - 1, 0, -1) if current_val % d == 0]
+            parts[max_idx] = divisors[0] if divisors else 1
     return ".".join(str(p) for p in parts)
 
 
@@ -89,18 +115,24 @@ class LogDiagnosisEngine:
         log_text: str,
         *,
         params: Optional[dict[str, Any]] = None,
+        max_walltime_minutes: int = 720,
     ) -> dict[str, Any]:
         """Deterministically classify log_text into 4 USQCD error classes (+ UNKNOWN)."""
         safe_text = scrub_secrets(log_text or "")
         excerpt = _trim_excerpt(safe_text)
         current = dict(params or {})
+        lattice_vol = (
+            str(current["lattice_volume"])
+            if isinstance(current.get("lattice_volume"), str)
+            else None
+        )
 
         if _GPU_OOM_RE.search(safe_text):
             prev_rhs = int(current.get("rhs_batch") or 8)
             new_rhs = max(1, prev_rhs // 2)
             patch: dict[str, Any] = {"rhs_batch": new_rhs, "inject_failure": None}
             if prev_rhs <= 1 and isinstance(current.get("ogeom"), str):
-                patch["ogeom"] = _halve_largest_ogeom(current["ogeom"])
+                patch["ogeom"] = _reduce_ogeom_safely(current["ogeom"], lattice_vol)
             return {
                 "error_class": "GPU_OOM",
                 "severity": "fatal",
@@ -117,7 +149,8 @@ class LogDiagnosisEngine:
 
         if _WALLTIME_RE.search(safe_text):
             prev_wall = int(current.get("walltime_minutes") or 30)
-            new_wall = min(max(prev_wall * 2, 1), 720)
+            cap = max(1, int(max_walltime_minutes))
+            new_wall = min(max(prev_wall * 2, 1), cap)
             return {
                 "error_class": "WALLTIME_LIMIT",
                 "severity": "error",
@@ -126,7 +159,7 @@ class LogDiagnosisEngine:
                 ),
                 "excerpt": excerpt,
                 "suggested_fix": (
-                    f"Increase walltime_minutes from {prev_wall} to {new_wall} (bounded at 720) "
+                    f"Increase walltime_minutes from {prev_wall} to {new_wall} (bounded at {cap}) "
                     "or increase checkpoint cadence."
                 ),
                 "suggested_patch": {"walltime_minutes": new_wall, "inject_failure": None},
@@ -147,7 +180,7 @@ class LogDiagnosisEngine:
 
         if _MPI_RE.search(safe_text):
             raw_ogeom = str(current.get("ogeom") or "1.2.2.4")
-            safe_ogeom = _halve_largest_ogeom(raw_ogeom)
+            safe_ogeom = _reduce_ogeom_safely(raw_ogeom, lattice_vol)
             return {
                 "error_class": "MPI_COMM_ERROR",
                 "severity": "error",
@@ -177,10 +210,15 @@ class LogDiagnosisEngine:
         stream: Literal["stdout", "stderr", "solver"] = "stderr",
         persist: bool = True,
         log_id: Optional[str] = None,
+        max_walltime_minutes: int = 720,
     ) -> LogEntryRecord:
         """Classify an operation's failure log and optionally persist LogEntryRecord."""
         params = extract_pack_params(operation)
-        classified = self.classify_error(log_text, params=params)
+        classified = self.classify_error(
+            log_text,
+            params=params,
+            max_walltime_minutes=max_walltime_minutes,
+        )
         record = LogEntryRecord(
             log_id=log_id or f"log-{operation.operation_id}",
             operation_id=operation.operation_id,
@@ -234,19 +272,23 @@ class LogDiagnosisEngine:
                 )
 
             if diagnosis is not None:
-                search_query = query or f"{diagnosis.error_class} {diagnosis.summary}"
-                target_class = error_class or (
-                    diagnosis.error_class if diagnosis.error_class != "UNKNOWN" else None
-                )
-                candidates = self.repo.search_logs(
-                    query=search_query,
-                    error_class=target_class,
-                    limit=max(1, limit) + 1,
+                if diagnosis.error_class == "UNKNOWN":
+                    search_query = query or diagnosis.excerpt.strip() or None
+                    target_class = error_class
+                else:
+                    search_query = query or f"{diagnosis.error_class} {diagnosis.summary}"
+                    target_class = error_class or diagnosis.error_class
+                candidates = (
+                    self.repo.search_logs(
+                        query=search_query,
+                        error_class=target_class,
+                        limit=max(1, limit) + 1,
+                    )
+                    if (search_query or target_class)
+                    else []
                 )
                 historical_matches = [m for m in candidates if m.log_id != diagnosis.log_id][:limit]
                 suggested_patch = dict(diagnosis.suggested_patch)
-                if diagnosis.error_class == "UNKNOWN" and historical_matches:
-                    suggested_patch = dict(historical_matches[0].suggested_patch)
             else:
                 historical_matches = self.repo.search_logs(
                     query=query,

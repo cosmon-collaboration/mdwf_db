@@ -24,14 +24,43 @@ const HIGHLIGHT_RE =
   /(out of memory|cuda|hipError|TIME LIMIT|CANCELLED|converge|NaN|PMI_Abort|NCCL|libfabric|OFI|MPICH|ERROR|FATAL)/i;
 
 export function extractBaselineParams(operation: OperationRecord): Record<string, unknown> {
-  const meta = operation.plan?.spec.metadata ?? {};
+  const spec = operation.plan?.spec;
+  const meta = spec?.metadata ?? {};
+  const resources = spec?.resources;
+  const extracted: Record<string, unknown> = {};
+
+  if (resources) {
+    extracted.nodes = resources.nodes;
+    extracted.gpus_per_node = resources.gpus_per_node;
+    extracted.walltime_minutes = resources.walltime_minutes;
+    extracted.queue_or_qos = resources.queue_or_qos;
+    extracted.account = resources.account;
+  }
+
+  for (const key of [
+    "code_name",
+    "lattice_volume",
+    "ogeom",
+    "rhs_batch",
+    "precision",
+    "walltime_minutes",
+    "nodes",
+    "gpus_per_node",
+    "queue_or_qos",
+    "account",
+  ]) {
+    if (key in meta && meta[key] !== undefined && meta[key] !== null) {
+      extracted[key] = meta[key];
+    }
+  }
+
   const nested = meta.params_used ?? meta.params;
   if (nested && typeof nested === "object" && !Array.isArray(nested)) {
-    return nested as Record<string, unknown>;
-  }
-  const extracted: Record<string, unknown> = {};
-  for (const key of ["code_name", "lattice_volume", "ogeom", "rhs_batch", "precision", "walltime_minutes"]) {
-    if (key in meta) extracted[key] = meta[key];
+    for (const [k, v] of Object.entries(nested as Record<string, unknown>)) {
+      if (v !== undefined && v !== null) {
+        extracted[k] = v;
+      }
+    }
   }
   return extracted;
 }

@@ -6,15 +6,75 @@ from collections.abc import Sequence
 from typing import Any, Optional
 
 from .catalog import CatalogRepository, DefaultsRecord
-from .exceptions import CatalogConflictError
+from .exceptions import CFOError, CatalogConflictError
 from .jobs import JobState
 from .log_diagnosis import LogDiagnosisEngine, extract_pack_params
 from .orchestrator import JobOrchestrator
+from .site import SiteProfile
 
 
 def canonical_scope_key(pack_name: str, site_id: str, code_name: str) -> str:
     """Return canonical defaults scope key `<pack_name>:<site_id>:<code_name>`."""
     return f"{pack_name}:{site_id}:{code_name}"
+
+
+def _validate_site_resource_limits(
+    site: SiteProfile,
+    candidate_params: dict[str, Any],
+) -> None:
+    """Enforce site-declared compute resource ceilings before proposing a plan."""
+    limits = site.resource_limits
+    violations: list[str] = []
+
+    raw_nodes = candidate_params.get("nodes")
+    if raw_nodes is not None:
+        try:
+            nodes = int(raw_nodes)
+        except (TypeError, ValueError):
+            violations.append(f"nodes={raw_nodes!r} is not an integer")
+        else:
+            if nodes > limits.max_nodes:
+                violations.append(
+                    f"nodes={nodes} exceeds site {site.site_id!r} limit max_nodes={limits.max_nodes}"
+                )
+
+    raw_gpus = candidate_params.get("gpus_per_node")
+    if raw_gpus is not None:
+        try:
+            gpus = int(raw_gpus)
+        except (TypeError, ValueError):
+            violations.append(f"gpus_per_node={raw_gpus!r} is not an integer")
+        else:
+            if gpus > limits.max_gpus_per_node:
+                violations.append(
+                    f"gpus_per_node={gpus} exceeds site {site.site_id!r} limit "
+                    f"max_gpus_per_node={limits.max_gpus_per_node}"
+                )
+
+    raw_wall = candidate_params.get("walltime_minutes")
+    if raw_wall is not None:
+        try:
+            wall = int(raw_wall)
+        except (TypeError, ValueError):
+            violations.append(f"walltime_minutes={raw_wall!r} is not an integer")
+        else:
+            if wall > limits.max_walltime_minutes:
+                violations.append(
+                    f"walltime_minutes={wall} exceeds site {site.site_id!r} limit "
+                    f"max_walltime_minutes={limits.max_walltime_minutes}"
+                )
+
+    raw_queue = candidate_params.get("queue_or_qos")
+    if raw_queue is not None and limits.allowed_queues:
+        queue_str = str(raw_queue).strip()
+        if queue_str not in limits.allowed_queues:
+            violations.append(
+                f"queue_or_qos={queue_str!r} is not in site {site.site_id!r} "
+                f"allowed_queues={limits.allowed_queues}"
+            )
+
+    if violations:
+        raise CFOError(f"Optimization proposal violates site limits: {'; '.join(violations)}.")
 
 
 class OptimizationEngine:
@@ -79,14 +139,14 @@ class OptimizationEngine:
             op = self.repo.get_operation(bm.operation_id)
             pack_name = op.pack_name if op is not None else "usqcd-benchmark"
             scope_key = canonical_scope_key(pack_name, bm.site_id, bm.code_name)
-            validation_passed = bool(
-                op is not None and op.validation is not None and op.validation.passed
+            has_bound_validation = (
+                op is not None
+                and op.state == JobState.COMPLETED
+                and op.validation is not None
+                and op.validation.operation_id == op.operation_id
             )
-            validation_id = (
-                op.validation.validation_id
-                if op is not None and op.validation is not None
-                else None
-            )
+            validation_passed = bool(has_bound_validation and op.validation.passed is True)
+            validation_id = op.validation.validation_id if has_bound_validation else None
 
             count_in_group = by_code_count.get(bm.code_name, 1)
             baseline_gflops = baselines.get(bm.code_name)
@@ -125,13 +185,26 @@ class OptimizationEngine:
     ) -> dict[str, Any]:
         """Compute parameter diff against active defaults (or base op) and persist a PLANNED retry."""
         active_defaults = self.repo.get_active_defaults(scope_key)
+        base_op = self.repo.get_operation(base_operation_id) if base_operation_id is not None else None
         baseline_params: dict[str, Any] = {}
         if active_defaults is not None:
             baseline_params = dict(active_defaults.params)
-        elif base_operation_id is not None:
-            base_op = self.repo.get_operation(base_operation_id)
-            if base_op is not None:
-                baseline_params = extract_pack_params(base_op, include_inject_failure=True)
+        elif base_op is not None:
+            baseline_params = extract_pack_params(base_op, include_inject_failure=True)
+
+        resolved_dataset_id = (
+            dataset_id
+            if dataset_id is not None
+            else (base_op.dataset_id if base_op is not None else None)
+        )
+        resolved_build_id = (
+            build_id
+            if build_id is not None
+            else (base_op.build_id if base_op is not None else None)
+        )
+
+        site_profile = self.orchestrator.registry.get_profile(site_id)
+        _validate_site_resource_limits(site_profile, candidate_params)
 
         diff: dict[str, dict[str, Any]] = {}
         for key in sorted(set(baseline_params.keys()) | set(candidate_params.keys())):
@@ -144,8 +217,8 @@ class OptimizationEngine:
             pack_name,
             site_id,
             dict(candidate_params),
-            dataset_id=dataset_id,
-            build_id=build_id,
+            dataset_id=resolved_dataset_id,
+            build_id=resolved_build_id,
         )
         operation = self.repo.get_operation(plan.operation_id)
         return {

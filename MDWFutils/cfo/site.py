@@ -37,6 +37,17 @@ _TERMINAL_TASK_STATES = frozenset({"completed", "succeeded", "done"})
 _FAILED_TASK_STATES = frozenset({"failed", "error", "cancelled", "canceled"})
 
 
+class ResourceLimits(BaseModel):
+    """Declared compute resource ceilings for a facility site."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    max_nodes: int = Field(default=128, ge=1)
+    max_gpus_per_node: int = Field(default=8, ge=0)
+    max_walltime_minutes: int = Field(default=720, ge=1)
+    allowed_queues: list[str] = Field(default_factory=list)
+
+
 class SiteProfile(BaseModel):
     """Static facility configuration for a DOE IRI v2 site (never stores secrets)."""
 
@@ -51,6 +62,7 @@ class SiteProfile(BaseModel):
     globus_scope: Optional[str] = None
     storage_roots: dict[str, str] = Field(default_factory=dict)
     toolchain_defaults: dict[str, Any] = Field(default_factory=dict)
+    resource_limits: ResourceLimits = Field(default_factory=ResourceLimits)
     capabilities: frozenset[str] = Field(default_factory=lambda: frozenset({"status", "account"}))
 
     @field_validator("capabilities")
@@ -699,6 +711,12 @@ class SiteRegistry:
                 "compiler_wrapper": "CC",
                 "mpi_launcher": "srun",
             },
+            resource_limits=ResourceLimits(
+                max_nodes=128,
+                max_gpus_per_node=4,
+                max_walltime_minutes=720,
+                allowed_queues=["regular", "debug", "shared", "premium", "preempt"],
+            ),
             capabilities=frozenset({"status", "account", "compute", "filesystem", "task"}),
         )
         frontier_profile = SiteProfile(
@@ -716,6 +734,12 @@ class SiteRegistry:
                 "compiler_wrapper": "hipcc",
                 "mpi_launcher": "srun",
             },
+            resource_limits=ResourceLimits(
+                max_nodes=256,
+                max_gpus_per_node=8,
+                max_walltime_minutes=720,
+                allowed_queues=["batch", "debug", "regular"],
+            ),
             capabilities=frozenset({"status", "account", "compute", "filesystem", "task"}),
         )
 

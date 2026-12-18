@@ -468,12 +468,14 @@ class JobOrchestrator:
                         or f"Job ended in state {snapshot.state.value} (exit_code={snapshot.exit_code})"
                     )
                 safe_stderr = scrub_secrets(raw_stderr)
+                site_limits = self.registry.get_profile(op.site_id).resource_limits
                 log_entry = self.log_diagnosis.diagnose_operation(
                     updated,
                     safe_stderr,
                     stream="stderr",
                     persist=True,
                     log_id=f"log-{op.operation_id}",
+                    max_walltime_minutes=site_limits.max_walltime_minutes,
                 )
                 updated = updated.model_copy(
                     update={

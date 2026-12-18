@@ -9,11 +9,13 @@ import pytest
 
 from MDWFutils.cfo.catalog import (
     BenchmarkRecord,
+    BuildRecord,
+    DatasetRecord,
     OperationRecord,
     ValidationCheck,
     ValidationReport,
 )
-from MDWFutils.cfo.exceptions import CatalogConflictError
+from MDWFutils.cfo.exceptions import CFOError, CatalogConflictError
 from MDWFutils.cfo.jobs import JobPlan, JobState
 from MDWFutils.cfo.optimizer import OptimizationEngine
 from MDWFutils.cfo.orchestrator import JobOrchestrator
@@ -347,3 +349,88 @@ def test_mongo_catalog_promote_defaults_roundtrip(monkeypatch: pytest.MonkeyPatc
     active = repo.get_active_defaults("usqcd-benchmark:nersc-perlmutter:grid")
     assert active is not None and active.version == 2
     assert len(repo.list_defaults("usqcd-benchmark:nersc-perlmutter:grid")) == 2
+
+
+def test_optimizer_enforces_site_limits_preserves_bindings_and_checks_lineage() -> None:
+    repo = FakeCatalogRepository()
+    registry = SiteRegistry.offline_mock()
+    orchestrator = JobOrchestrator(repo, registry, StorageStagingService(), [USQCDBenchmarkPack()])
+    optimizer = OptimizationEngine(repo, orchestrator)
+
+    ds = repo.upsert_dataset(
+        DatasetRecord(
+            dataset_id="ds-opt-1",
+            name="opt-ens",
+            workspace="cosmon",
+            pack_schema="usqcd-benchmark",
+            compatibility_fingerprint="fp-opt-1",
+        )
+    )
+    bld = repo.upsert_build(
+        BuildRecord(
+            build_id="bld-opt-1",
+            site_id="nersc-perlmutter",
+            software_name="grid",
+            compatibility_fingerprint="fp-opt-1",
+            gpu_arch="sm_80",
+            binary_path="/opt/grid/bench_opt",
+        )
+    )
+
+    # 1. Proposals exceeding site resource_limits are rejected
+    scope_pm = "usqcd-benchmark:nersc-perlmutter:grid"
+    with pytest.raises(CFOError, match="max_nodes"):
+        optimizer.propose_optimization(
+            scope_pm,
+            "nersc-perlmutter",
+            "usqcd-benchmark",
+            {**_BASE_PARAMS, "nodes": 1_000_000},
+            "excessive nodes",
+        )
+    with pytest.raises(CFOError, match="max_walltime_minutes"):
+        optimizer.propose_optimization(
+            scope_pm,
+            "nersc-perlmutter",
+            "usqcd-benchmark",
+            {**_BASE_PARAMS, "walltime_minutes": 1_000_000},
+            "excessive walltime",
+        )
+    with pytest.raises(CFOError, match="max_gpus_per_node"):
+        optimizer.propose_optimization(
+            scope_pm,
+            "nersc-perlmutter",
+            "usqcd-benchmark",
+            {**_BASE_PARAMS, "gpus_per_node": 8},
+            "too many gpus for Perlmutter",
+        )
+
+    # 2. Retries via base_operation_id preserve dataset_id and build_id bindings
+    base_plan = orchestrator.plan(
+        "usqcd-benchmark",
+        "nersc-perlmutter",
+        _BASE_PARAMS,
+        dataset_id=ds.dataset_id,
+        build_id=bld.build_id,
+    )
+    retry = optimizer.propose_optimization(
+        scope_pm,
+        "nersc-perlmutter",
+        "usqcd-benchmark",
+        {**_BASE_PARAMS, "rhs_batch": 4},
+        "halve rhs_batch",
+        base_operation_id=base_plan.operation_id,
+    )
+    assert retry["operation"].dataset_id == ds.dataset_id
+    assert retry["operation"].build_id == bld.build_id
+    assert retry["plan"].spec.dataset_id == ds.dataset_id
+    assert retry["plan"].spec.build_id == bld.build_id
+
+    # 3. compare_benchmarks rejects foreign ValidationReport or non-COMPLETED op
+    op_ok, bm_ok = _seed_completed_run(repo, orchestrator, throughput_gflops=3100.0)
+    assert op_ok.validation is not None
+    foreign_val = op_ok.validation.model_copy(update={"operation_id": "op-someone-else"})
+    repo.upsert_operation(op_ok.model_copy(update={"validation": foreign_val}))
+    rows = optimizer.compare_benchmarks(code_name="grid")
+    by_bm = {r["benchmark_id"]: r for r in rows}
+    assert by_bm[bm_ok.benchmark_id]["validation_passed"] is False
+    assert by_bm[bm_ok.benchmark_id]["validation_id"] is None

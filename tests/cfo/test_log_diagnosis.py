@@ -209,3 +209,64 @@ def test_mongo_catalog_creates_slice2_indexes_and_respects_log_ttl(
         keys == "created_at" and "expireAfterSeconds" in kw
         for keys, kw in recorded_indexes["cfo_log_entries"]
     )
+
+
+def test_log_diagnosis_avoids_mpi_banner_false_positives_and_preserves_valid_ogeom_divisors() -> None:
+    engine = LogDiagnosisEngine()
+    banner = "[2026-12-18T14:35:02Z] Initializing Cray MPICH + OFI libfabric GPU-direct RDMA transport"
+
+    # Startup banner alone or with unrelated crash must NOT classify as MPI_COMM_ERROR
+    assert engine.classify_error(banner)["error_class"] == "UNKNOWN"
+    segfault = engine.classify_error(f"{banner}\nSegmentation fault (core dumped)")
+    assert segfault["error_class"] == "UNKNOWN"
+
+    # Broadened residual.*NaN matches even when preceded by MPI startup banner
+    nan_solver = engine.classify_error(f"{banner}\nIteration 50: residual norm = NaN")
+    assert nan_solver["error_class"] == "SOLVER_NONCONVERGENCE"
+    assert nan_solver["suggested_patch"]["precision"] == "double"
+
+    # Geometry patches must always divide lattice_volume extents
+    for log_line in ("CUDA out of memory", "PMI_Abort(1)"):
+        res = engine.classify_error(
+            log_line,
+            params={"rhs_batch": 1, "lattice_volume": "24.24.24.15", "ogeom": "1.1.1.5"},
+        )
+        geom = res["suggested_patch"]["ogeom"]
+        assert geom != "1.1.1.2"
+        assert all(
+            int(v) % int(g) == 0
+            for v, g in zip("24.24.24.15".split("."), geom.split("."), strict=True)
+        )
+
+    # UNKNOWN diagnosis must NOT auto-adopt an unrelated historical WALLTIME_LIMIT patch
+    repo = FakeCatalogRepository()
+    repo.upsert_log_entry(
+        LogEntryRecord(
+            log_id="log-hist-wall",
+            operation_id="op-old-wall",
+            site_id="nersc-perlmutter",
+            error_class="WALLTIME_LIMIT",
+            severity="error",
+            summary="Job hit walltime limit failure on Perlmutter",
+            excerpt="DUE TO TIME LIMIT",
+            suggested_fix="Extend walltime_minutes to 120.",
+            suggested_patch={"walltime_minutes": 120, "inject_failure": None},
+            created_at=datetime(2026, 12, 18, 11, 0, 0, tzinfo=timezone.utc),
+        )
+    )
+    op_unk = repo.upsert_operation(
+        OperationRecord(
+            operation_id="op-unk-segfault",
+            site_id="nersc-perlmutter",
+            resource_id="perlmutter",
+            pack_name="usqcd-benchmark",
+            state=JobState.FAILED,
+            idempotency_key="idem-unk-segfault",
+        )
+    )
+    eng_repo = LogDiagnosisEngine(repo)
+    eng_repo.diagnose_operation(op_unk, "Segmentation fault in libc", persist=True)
+    diag = eng_repo.diagnose(operation_id="op-unk-segfault")
+    assert diag["diagnosis"] is not None
+    assert diag["diagnosis"].error_class == "UNKNOWN"
+    assert diag["suggested_patch"] == {"inject_failure": None}
