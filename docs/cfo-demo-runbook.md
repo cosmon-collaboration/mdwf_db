@@ -45,6 +45,15 @@ Runs `mongo:7` (MongoDB Community Edition), `frontier-mock-iri` (`MDWFutils/cfo/
 docker compose -f deploy/docker-compose.cfo-demo.yml up --build
 ```
 
+> **Compose Recovery Note (Mock + Mongo Reset Rule):**
+> `frontier-mock-iri` holds mock job state in memory while `mongo` persists across restarts in `cfo_demo_mongo_data`.
+> If `frontier-mock-iri` restarts without resetting the Mongo volume, clicking **Sync** on an older seeded Frontier job returns HTTP `404` (`Unknown job`).
+> Always reset the mock service and the Mongo volume together so catalog operations and mock IRI state stay synchronized:
+>
+> ```bash
+> docker compose -f deploy/docker-compose.cfo-demo.yml down -v && docker compose -f deploy/docker-compose.cfo-demo.yml up --build
+> ```
+
 Open **`http://localhost:8000`** in your browser once `uvicorn` reports ready.
 
 ---
