@@ -7,6 +7,7 @@ import binascii
 import hashlib
 import json
 import posixpath
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,6 +84,7 @@ def create_mock_iri_app(
     idempotency_store: dict[str, tuple[str, dict[str, Any]]] = {}
     tasks: dict[str, dict[str, Any]] = {}
     virtual_fs: dict[str, dict[str, Any]] = {}
+    state_lock = threading.RLock()
     job_seq = 0
     task_seq = 0
 
@@ -187,16 +189,17 @@ def create_mock_iri_app(
 
     def _create_task(kind: str, execute_fn: Any) -> dict[str, Any]:
         nonlocal task_seq
-        task_seq += 1
-        task_id = f"task-{resource_id}-{task_seq:05d}"
-        tasks[task_id] = {
-            "task_id": task_id,
-            "kind": kind,
-            "status": "pending",
-            "execute": execute_fn,
-            "result": None,
-            "error": None,
-        }
+        with state_lock:
+            task_seq += 1
+            task_id = f"task-{resource_id}-{task_seq:05d}"
+            tasks[task_id] = {
+                "task_id": task_id,
+                "kind": kind,
+                "status": "pending",
+                "execute": execute_fn,
+                "result": None,
+                "error": None,
+            }
         return {
             "task_id": task_id,
             "status": "pending",
@@ -329,45 +332,46 @@ def create_mock_iri_app(
             raise HTTPException(status_code=404, detail=f"Unknown resource: {target_resource_id}")
 
         body_hash = _canonical_body_hash(body)
-        if idempotency_key:
-            existing = idempotency_store.get(idempotency_key)
-            if existing is not None:
-                prev_hash, prev_resp = existing
-                if prev_hash != body_hash:
-                    raise HTTPException(
-                        status_code=422,
-                        detail="Idempotency-Key reused with a different request payload",
+        with state_lock:
+            if idempotency_key:
+                existing = idempotency_store.get(idempotency_key)
+                if existing is not None:
+                    prev_hash, prev_resp = existing
+                    if prev_hash != body_hash:
+                        raise HTTPException(
+                            status_code=422,
+                            detail="Idempotency-Key reused with a different request payload",
+                        )
+                    return JSONResponse(
+                        content=prev_resp,
+                        headers={"Idempotency-Key-Reply": "hit"},
                     )
-                return JSONResponse(
-                    content=prev_resp,
-                    headers={"Idempotency-Key-Reply": "hit"},
-                )
 
-        job_seq += 1
-        job_id = f"{resource_id}-{job_seq:05d}"
-        now_iso = datetime.now(timezone.utc).isoformat()
-        jobs[job_id] = {
-            "job_id": job_id,
-            "resource_id": resource_id,
-            "site_id": site_id,
-            "state": "QUEUED",
-            "exit_code": None,
-            "submitted_at": now_iso,
-            "started_at": None,
-            "ended_at": None,
-            "polls": 0,
-            "spec": body,
-        }
-        response_payload = {
-            "id": job_id,
-            "job_id": job_id,
-            "resource_id": resource_id,
-            "site_id": site_id,
-            "state": "QUEUED",
-            "submitted_at": now_iso,
-        }
-        if idempotency_key:
-            idempotency_store[idempotency_key] = (body_hash, response_payload)
+            job_seq += 1
+            job_id = f"{resource_id}-{job_seq:05d}"
+            now_iso = datetime.now(timezone.utc).isoformat()
+            jobs[job_id] = {
+                "job_id": job_id,
+                "resource_id": resource_id,
+                "site_id": site_id,
+                "state": "QUEUED",
+                "exit_code": None,
+                "submitted_at": now_iso,
+                "started_at": None,
+                "ended_at": None,
+                "polls": 0,
+                "spec": body,
+            }
+            response_payload = {
+                "id": job_id,
+                "job_id": job_id,
+                "resource_id": resource_id,
+                "site_id": site_id,
+                "state": "QUEUED",
+                "submitted_at": now_iso,
+            }
+            if idempotency_key:
+                idempotency_store[idempotency_key] = (body_hash, response_payload)
         return JSONResponse(
             content=response_payload,
             headers={"Idempotency-Key-Reply": "miss"} if idempotency_key else {},
@@ -395,22 +399,23 @@ def create_mock_iri_app(
     def get_compute_job_status(target_resource_id: str, job_id: str) -> dict[str, Any]:
         if target_resource_id != resource_id:
             raise HTTPException(status_code=404, detail=f"Unknown resource: {target_resource_id}")
-        job = jobs.get(job_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail=f"Unknown job: {job_id}")
-        if job["state"] not in {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"}:
-            job["polls"] += 1
-            if auto_complete_after_polls > 0 and job["polls"] >= auto_complete_after_polls:
-                now_iso = datetime.now(timezone.utc).isoformat()
-                job["state"] = "COMPLETED"
-                job["exit_code"] = 0
-                job["started_at"] = job["started_at"] or now_iso
-                job["ended_at"] = now_iso
-                _emit_synthetic_spool(job)
-            elif job["state"] == "QUEUED":
-                job["state"] = "RUNNING"
-                job["started_at"] = job["started_at"] or datetime.now(timezone.utc).isoformat()
-        return _serialize_job_status(job)
+        with state_lock:
+            job = jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail=f"Unknown job: {job_id}")
+            if job["state"] not in {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"}:
+                job["polls"] += 1
+                if auto_complete_after_polls > 0 and job["polls"] >= auto_complete_after_polls:
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    job["state"] = "COMPLETED"
+                    job["exit_code"] = 0
+                    job["started_at"] = job["started_at"] or now_iso
+                    job["ended_at"] = now_iso
+                    _emit_synthetic_spool(job)
+                elif job["state"] == "QUEUED":
+                    job["state"] = "RUNNING"
+                    job["started_at"] = job["started_at"] or datetime.now(timezone.utc).isoformat()
+            return _serialize_job_status(job)
 
     @app.post(
         "/api/v2/compute/status/{target_resource_id}",
@@ -422,12 +427,13 @@ def create_mock_iri_app(
     ) -> list[dict[str, Any]]:
         if target_resource_id != resource_id:
             raise HTTPException(status_code=404, detail=f"Unknown resource: {target_resource_id}")
-        requested_ids = (body or {}).get("job_ids")
-        if requested_ids is None:
-            target_jobs = list(jobs.values())
-        else:
-            target_jobs = [jobs[jid] for jid in requested_ids if jid in jobs]
-        return [_serialize_job_status(job) for job in target_jobs]
+        with state_lock:
+            requested_ids = (body or {}).get("job_ids")
+            if requested_ids is None:
+                target_jobs = list(jobs.values())
+            else:
+                target_jobs = [jobs[jid] for jid in requested_ids if jid in jobs]
+            return [_serialize_job_status(job) for job in target_jobs]
 
     @app.delete(
         "/api/v2/compute/cancel/{target_resource_id}/{job_id}",
@@ -436,12 +442,13 @@ def create_mock_iri_app(
     def cancel_compute_job(target_resource_id: str, job_id: str) -> dict[str, Any]:
         if target_resource_id != resource_id:
             raise HTTPException(status_code=404, detail=f"Unknown resource: {target_resource_id}")
-        job = jobs.get(job_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail=f"Unknown job: {job_id}")
-        job["state"] = "CANCELLED"
-        job["ended_at"] = job["ended_at"] or datetime.now(timezone.utc).isoformat()
-        return _serialize_job_status(job)
+        with state_lock:
+            job = jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail=f"Unknown job: {job_id}")
+            job["state"] = "CANCELLED"
+            job["ended_at"] = job["ended_at"] or datetime.now(timezone.utc).isoformat()
+            return _serialize_job_status(job)
 
     @app.post(
         "/api/v2/filesystem/upload/{target_resource_id}",
@@ -555,23 +562,24 @@ def create_mock_iri_app(
 
     @app.get("/api/v2/task/{task_id}", dependencies=[Depends(_verify_bearer)])
     def get_task_status(task_id: str) -> dict[str, Any]:
-        task = tasks.get(task_id)
-        if task is None:
-            raise HTTPException(status_code=404, detail=f"Unknown task: {task_id}")
-        if task["status"] == "pending":
-            try:
-                task["result"] = task["execute"]()
-                task["status"] = "completed"
-            except Exception as exc:  # noqa: BLE001
-                task["error"] = str(exc)
-                task["status"] = "failed"
-        return {
-            "task_id": task["task_id"],
-            "kind": task["kind"],
-            "status": task["status"],
-            "result": task["result"],
-            "error": task["error"],
-            "event_id": str(uuid.uuid4()),
-        }
+        with state_lock:
+            task = tasks.get(task_id)
+            if task is None:
+                raise HTTPException(status_code=404, detail=f"Unknown task: {task_id}")
+            if task["status"] == "pending":
+                try:
+                    task["result"] = task["execute"]()
+                    task["status"] = "completed"
+                except Exception as exc:  # noqa: BLE001
+                    task["error"] = str(exc)
+                    task["status"] = "failed"
+            return {
+                "task_id": task["task_id"],
+                "kind": task["kind"],
+                "status": task["status"],
+                "result": task["result"],
+                "error": task["error"],
+                "event_id": str(uuid.uuid4()),
+            }
 
     return app

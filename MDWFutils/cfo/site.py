@@ -480,8 +480,10 @@ class IRISiteClient:
             if status in _TERMINAL_TASK_STATES or not status:
                 return payload
             if status in _FAILED_TASK_STATES:
-                detail = payload.get("error") or payload.get("detail") or f"IRI task {task_id!r} failed"
-                raise IRIRequestError(str(detail), url=path)
+                raise IRIRequestError(
+                    f"IRI filesystem task {task_id!r} failed (status={status}).",
+                    url=path,
+                )
             if attempt + 1 < max_polls and delay > 0:
                 time.sleep(delay)
         raise IRIRequestError(
@@ -501,8 +503,10 @@ class IRISiteClient:
             if status in _TERMINAL_TASK_STATES:
                 return payload
             if status in _FAILED_TASK_STATES:
-                detail = payload.get("error") or payload.get("detail") or f"IRI task {task_id!r} failed"
-                raise IRIRequestError(str(detail), url=url)
+                raise IRIRequestError(
+                    f"IRI filesystem task {task_id!r} failed (status={status}).",
+                    url=url,
+                )
             return self.poll_task(str(task_id))
         return payload
 

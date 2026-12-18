@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -280,3 +281,69 @@ def test_iri_client_poll_task_waits_for_completion_via_mock_transport() -> None:
         submitted_at=datetime.now(timezone.utc),
     )
     assert handle.facility_job_id == "123"
+
+
+def test_failed_filesystem_task_does_not_leak_upstream_tokens_or_detail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leaked_secret = "opaque-access-token-value-98765"
+    monkeypatch.setenv("TEST_IRI_TOKEN", leaked_secret)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/api/v2/filesystem/upload/"):
+            return httpx.Response(
+                200,
+                json={
+                    "task_id": "task-leak-1",
+                    "status": "failed",
+                    "error": {"access_token": leaked_secret, "detail": "/internal/facility/path"},
+                },
+            )
+        if request.url.path == "/api/v2/task/task-leak-2":
+            return httpx.Response(
+                200,
+                json={
+                    "task_id": "task-leak-2",
+                    "status": "failed",
+                    "detail": f"upstream crash token={leaked_secret} path=/var/secret",
+                },
+            )
+        return httpx.Response(404)
+
+    client = IRISiteClient(
+        _make_profile(),
+        transport=httpx.MockTransport(handler),
+        retry_backoff_seconds=0.0,
+    )
+
+    with pytest.raises(IRIRequestError) as exc_immediate:
+        client.stage_file("/pscratch/sd/cosmon/run/a.json", b"{}")
+    assert leaked_secret not in str(exc_immediate.value)
+    assert "/internal/facility/path" not in str(exc_immediate.value)
+
+    with pytest.raises(IRIRequestError) as exc_polled:
+        client.poll_task("task-leak-2", max_polls=2, poll_interval_seconds=0.0)
+    assert leaked_secret not in str(exc_polled.value)
+    assert "/var/secret" not in str(exc_polled.value)
+
+
+def test_mock_iri_concurrent_idempotency_key_is_atomic() -> None:
+    app = create_mock_iri_app("nersc-perlmutter", "perlmutter", require_auth=False)
+    api = TestClient(app)
+    body = {"executable": "/bin/bash", "arguments": ["run.sh"], "directory": "/pscratch/sd/cosmon/r1"}
+
+    def _submit(_: int) -> tuple[int, str]:
+        resp = api.post(
+            "/api/v2/compute/job/perlmutter",
+            json=body,
+            headers={"Idempotency-Key": "concurrent-key-001"},
+        )
+        return resp.status_code, resp.json().get("job_id", "")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_submit, range(12)))
+
+    assert all(status == 200 for status, _ in results)
+    job_ids = {jid for _, jid in results}
+    assert len(job_ids) == 1
+    assert len(app.state.mock_jobs) == 1

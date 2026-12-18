@@ -87,6 +87,8 @@ def test_usqcd_benchmark_pack_renders_portable_specs_without_slurm_or_db_calls(
     script_text = script_item.decode_bytes().decode("utf-8")
     assert "$CFO_SPOOL_DIR" in script_text
     assert 'mv "$TMP_SPOOL" "$FINAL_SPOOL"' in script_text
+    assert "CFO_OPERATION_ID" in script_text
+    assert '"operation_id": ${OP_ID_JSON}' in script_text
 
 
 def test_compute_idempotency_key_and_param_validation() -> None:

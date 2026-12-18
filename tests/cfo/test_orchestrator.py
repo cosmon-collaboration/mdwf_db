@@ -12,14 +12,18 @@ from fastapi.testclient import TestClient
 
 from MDWFutils.cfo.catalog import BuildRecord, DatasetRecord
 from MDWFutils.cfo.cli import run_cli
-from MDWFutils.cfo.exceptions import CompatibilityMismatchError, SubmitGuardrailError
+from MDWFutils.cfo.exceptions import (
+    CompatibilityMismatchError,
+    PathTraversalError,
+    SubmitGuardrailError,
+)
 from MDWFutils.cfo.jobs import JobState
 from MDWFutils.cfo.mcp_server import create_mcp_server
 from MDWFutils.cfo.orchestrator import JobOrchestrator
 from MDWFutils.cfo.outpost_api import create_workbench_app
 from MDWFutils.cfo.packs import USQCDBenchmarkPack
 from MDWFutils.cfo.site import SiteRegistry
-from MDWFutils.cfo.storage import StorageStagingService
+from MDWFutils.cfo.storage import StorageStagingService, StorageTier
 from tests.cfo.fakes import FakeCatalogRepository
 
 _GRID_PARAMS = {
@@ -307,3 +311,80 @@ def test_cli_plan_submit_sync_offline() -> None:
     )
     assert rc_sync == 0
     assert json.loads(sync_out.getvalue())["operation"]["state"] == "COMPLETED"
+
+
+def test_repeated_plans_isolate_run_dirs_and_reject_mismatched_or_unidentified_spool_events() -> None:
+    repo = FakeCatalogRepository()
+    registry = SiteRegistry.offline_mock()
+    staging = StorageStagingService()
+    orchestrator = JobOrchestrator(repo, registry, staging, [USQCDBenchmarkPack()])
+
+    plan_a = orchestrator.plan("usqcd-benchmark", "nersc-perlmutter", _GRID_PARAMS)
+    plan_b = orchestrator.plan("usqcd-benchmark", "nersc-perlmutter", _GRID_PARAMS)
+
+    assert plan_a.spec.working_dir != plan_b.spec.working_dir
+    assert plan_a.spec.working_dir.endswith(f"/{plan_a.operation_id}")
+    assert plan_b.spec.working_dir.endswith(f"/{plan_b.operation_id}")
+    assert plan_a.spec.environment["CFO_OPERATION_ID"] == plan_a.operation_id
+    assert plan_b.spec.environment["CFO_OPERATION_ID"] == plan_b.operation_id
+
+    site = registry.get_profile("nersc-perlmutter")
+    staged_script = staging.resolve_remote_path(site, plan_a.staging_plan.target_location, "run_benchmark.sh")
+    assert staged_script == plan_a.spec.arguments[0]
+
+    submitted_a = orchestrator.submit(plan_a.plan_id, allow_submit=True)
+    client = registry.get_client("nersc-perlmutter")
+
+    # Inject a foreign-operation spool event and an event without event_id
+    foreign_event = {
+        "event_id": "evt-foreign-run",
+        "source": "spool",
+        "event_type": "benchmark_metrics",
+        "site_id": "nersc-perlmutter",
+        "operation_id": plan_b.operation_id,
+        "payload": {"throughput_gflops": 9999.0},
+    }
+    no_id_event = {
+        "source": "spool",
+        "event_type": "benchmark_metrics",
+        "site_id": "nersc-perlmutter",
+        "operation_id": plan_a.operation_id,
+        "payload": {"throughput_gflops": 1234.0},
+    }
+    client.stage_file(
+        f"{plan_a.spec.spool_dir}/foreign.json",
+        json.dumps(foreign_event).encode("utf-8"),
+    )
+    client.stage_file(
+        f"{plan_a.spec.spool_dir}/no_id.json",
+        json.dumps(no_id_event).encode("utf-8"),
+    )
+
+    synced = orchestrator.sync_status(submitted_a.operation_id)
+    assert synced.state == JobState.COMPLETED
+    # Sync a second time to verify idempotent ingestion (no duplicate UUIDs minted)
+    orchestrator.sync_status(submitted_a.operation_id)
+
+    events_a = repo.list_events(source="spool", operation_id=submitted_a.operation_id)
+    assert len(events_a) == 1
+    assert events_a[0].event_id == f"spool-{submitted_a.facility_job_id}"
+    assert repo.list_events(source="spool", operation_id=plan_b.operation_id) == []
+
+
+def test_project_root_working_dir_stages_to_project_and_rejects_outside_roots() -> None:
+    repo = FakeCatalogRepository()
+    registry = SiteRegistry.offline_mock()
+    staging = StorageStagingService()
+    orchestrator = JobOrchestrator(repo, registry, staging, [USQCDBenchmarkPack()])
+
+    project_params = {**_GRID_PARAMS, "working_dir": "/global/cfs/cdirs/m2986/bench_project"}
+    plan = orchestrator.plan("usqcd-benchmark", "nersc-perlmutter", project_params)
+    assert plan.staging_plan.target_location.tier == StorageTier.PROJECT
+    site = registry.get_profile("nersc-perlmutter")
+    staged_script = staging.resolve_remote_path(site, plan.staging_plan.target_location, "run_benchmark.sh")
+    assert staged_script == plan.spec.arguments[0]
+    assert staged_script.startswith("/global/cfs/cdirs/m2986/bench_project/")
+
+    outside_params = {**_GRID_PARAMS, "working_dir": "/etc/outside_configured_roots"}
+    with pytest.raises(PathTraversalError):
+        orchestrator.plan("usqcd-benchmark", "nersc-perlmutter", outside_params)

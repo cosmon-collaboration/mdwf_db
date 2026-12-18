@@ -10,7 +10,7 @@ from typing import Annotated, Any, Optional
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..backends.base import DatabaseBackend
 from .catalog import CatalogRepository, DatasetRecord, EventRecord, OperationRecord
@@ -101,12 +101,26 @@ class OperationResponse(BaseModel):
     operation: OperationRecord
 
 
+class IngestEventRecord(EventRecord):
+    """Event payload for HTTPS ingest requiring a caller-supplied non-empty event_id."""
+
+    event_id: str = Field(..., min_length=1)
+
+    @field_validator("event_id")
+    @classmethod
+    def _require_non_blank_event_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("event_id must be a non-empty string for idempotent ingest.")
+        return cleaned
+
+
 class IngestEventsRequest(BaseModel):
     """Batch event payload for POST /api/v1/ingest/events."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    events: list[EventRecord]
+    events: list[IngestEventRecord]
 
 
 class IngestEventsResponse(BaseModel):

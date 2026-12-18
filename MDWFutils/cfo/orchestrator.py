@@ -7,6 +7,7 @@ import posixpath
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import Any, Optional
 
 from pydantic import ValidationError
@@ -17,58 +18,109 @@ from .exceptions import (
     CatalogConflictError,
     CompatibilityMismatchError,
     IRIRequestError,
+    PathTraversalError,
     SubmitGuardrailError,
     scrub_secrets,
 )
-from .jobs import JobHandle, JobPlan, JobState, WorkflowPack, compute_idempotency_key
+from .jobs import CanonicalJobSpec, JobHandle, JobPlan, JobState, WorkflowPack, compute_idempotency_key
 from .site import SiteProfile, SiteRegistry
 from .storage import StorageLocation, StorageStagingService, StorageTier
+
+
+def _rewrite_prefix(path: str, old_base: str, new_base: str) -> str:
+    norm = posixpath.normpath(path)
+    if norm == old_base:
+        return new_base
+    if norm.startswith(old_base + "/"):
+        return posixpath.join(new_base, norm[len(old_base) + 1 :])
+    return path
+
+
+def _isolate_spec_for_operation(
+    spec: CanonicalJobSpec,
+    operation_id: str,
+    plan_id: str,
+) -> CanonicalJobSpec:
+    raw_work = spec.working_dir.strip()
+    if "\x00" in raw_work or "\\" in raw_work or not raw_work.startswith("/"):
+        raise PathTraversalError(f"working_dir must be an absolute POSIX path: {spec.working_dir!r}")
+    if ".." in PurePosixPath(raw_work).parts:
+        raise PathTraversalError(f"Parent traversal '..' is not allowed in working_dir: {spec.working_dir!r}")
+    norm_work = posixpath.normpath(raw_work)
+    run_dir = norm_work if posixpath.basename(norm_work) == operation_id else posixpath.join(norm_work, operation_id)
+
+    new_spool_dir = _rewrite_prefix(spec.spool_dir, norm_work, run_dir)
+    new_stdout = _rewrite_prefix(spec.stdout_path, norm_work, run_dir)
+    new_stderr = _rewrite_prefix(spec.stderr_path, norm_work, run_dir)
+    new_args = [_rewrite_prefix(arg, norm_work, run_dir) for arg in spec.arguments]
+    new_env = {
+        **spec.environment,
+        "CFO_SPOOL_DIR": new_spool_dir,
+        "CFO_OPERATION_ID": operation_id,
+    }
+    return spec.model_copy(
+        update={
+            "working_dir": run_dir,
+            "spool_dir": new_spool_dir,
+            "stdout_path": new_stdout,
+            "stderr_path": new_stderr,
+            "arguments": new_args,
+            "environment": new_env,
+            "metadata": {**spec.metadata, "operation_id": operation_id, "plan_id": plan_id},
+        }
+    )
 
 
 def _select_staging_location(
     site: SiteProfile,
     working_dir: str,
-    operation_id: str,
 ) -> StorageLocation:
-    for tier_candidate in (StorageTier.SCRATCH, StorageTier.PROJECT):
-        tier_key = tier_candidate.value.lower()
-        root = site.storage_roots.get(tier_key)
-        if not root:
-            continue
-        norm_root = posixpath.normpath(root).rstrip("/")
-        norm_work = posixpath.normpath(working_dir)
-        if norm_work.startswith(norm_root + "/"):
-            rel = norm_work[len(norm_root) + 1 :]
-        elif norm_work == norm_root:
-            rel = f"cfo_runs/{operation_id}"
-        else:
-            rel = f"cfo_runs/{operation_id}"
-        return StorageLocation(
-            site_id=site.site_id,
-            tier=tier_candidate,
-            uri=f"iri://{site.site_id}/{tier_key}/{rel}",
-            root_relative_path=rel,
-            access_mode="rw",
-            is_primary=False,
-        )
+    if not site.storage_roots:
+        raise CFOError(f"Site {site.site_id!r} has no configured storage_roots for staging.")
+    raw_work = working_dir.strip()
+    if "\x00" in raw_work or "\\" in raw_work or not raw_work.startswith("/"):
+        raise PathTraversalError(f"working_dir must be an absolute POSIX path: {working_dir!r}")
+    if ".." in PurePosixPath(raw_work).parts:
+        raise PathTraversalError(f"Parent traversal '..' is not allowed in working_dir: {working_dir!r}")
+    norm_work = posixpath.normpath(raw_work)
 
-    if site.storage_roots:
-        first_key = next(iter(site.storage_roots))
+    # Match against the most specific configured storage root so staged files
+    # always land in the exact directory referenced by spec.working_dir.
+    candidates: list[tuple[str, str, str]] = []
+    for tier_key, raw_root in site.storage_roots.items():
+        if not raw_root:
+            continue
+        norm_root = posixpath.normpath(raw_root.strip()).rstrip("/") or "/"
+        candidates.append((tier_key, raw_root, norm_root))
+    candidates.sort(key=lambda item: len(item[2]), reverse=True)
+
+    for tier_key, _raw_root, norm_root in candidates:
+        root_prefix = "/" if norm_root == "/" else norm_root + "/"
+        if norm_work == norm_root:
+            rel = ""
+        elif norm_work.startswith(root_prefix):
+            rel = norm_work[len(root_prefix) :]
+        else:
+            continue
         try:
-            tier_enum = StorageTier(first_key.upper())
-        except ValueError:
-            tier_enum = StorageTier.SCRATCH
-        rel = f"cfo_runs/{operation_id}"
+            tier_enum = StorageTier(tier_key.upper())
+        except ValueError as exc:
+            raise CFOError(
+                f"Configured storage root tier {tier_key!r} on site {site.site_id!r} is unsupported."
+            ) from exc
+        uri = f"iri://{site.site_id}/{tier_key}/{rel}" if rel else f"iri://{site.site_id}/{tier_key}"
         return StorageLocation(
             site_id=site.site_id,
             tier=tier_enum,
-            uri=f"iri://{site.site_id}/{first_key}/{rel}",
+            uri=uri,
             root_relative_path=rel,
             access_mode="rw",
             is_primary=False,
         )
 
-    raise CFOError(f"Site {site.site_id!r} has no configured storage_roots for staging.")
+    raise PathTraversalError(
+        f"working_dir {norm_work!r} is outside all configured storage_roots for site {site.site_id!r}."
+    )
 
 
 class JobOrchestrator:
@@ -144,7 +196,8 @@ class JobOrchestrator:
         operation_id = f"op-{uuid.uuid4().hex[:12]}"
         plan_id = f"plan-{uuid.uuid4().hex[:12]}"
 
-        target_location = _select_staging_location(site, spec.working_dir, operation_id)
+        enriched_spec = _isolate_spec_for_operation(spec, operation_id, plan_id)
+        target_location = _select_staging_location(site, enriched_spec.working_dir)
         from .storage import StagingPlan
 
         staging_plan = StagingPlan(
@@ -157,9 +210,6 @@ class JobOrchestrator:
             self.staging_service.resolve_remote_path(site, target_location, item.relative_path)
             self.staging_service.validate_item(item)
 
-        enriched_spec = spec.model_copy(
-            update={"metadata": {**spec.metadata, "operation_id": operation_id, "plan_id": plan_id}}
-        )
         idempotency_key = compute_idempotency_key(enriched_spec, operation_id)
         now = datetime.now(timezone.utc)
 
@@ -258,10 +308,15 @@ class JobOrchestrator:
                 continue
             if not isinstance(parsed, dict):
                 continue
+            raw_event_id = parsed.get("event_id")
+            if not isinstance(raw_event_id, str) or not raw_event_id.strip():
+                continue
+            if parsed.get("operation_id") != op.operation_id:
+                continue
+            parsed["event_id"] = raw_event_id.strip()
             parsed.setdefault("source", "spool")
             parsed.setdefault("event_type", "spool_event")
             parsed.setdefault("site_id", op.site_id)
-            parsed["operation_id"] = op.operation_id
             try:
                 events_to_ingest.append(EventRecord.model_validate(parsed))
             except ValidationError:

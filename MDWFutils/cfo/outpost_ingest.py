@@ -10,7 +10,7 @@ from typing import Any, Optional
 import httpx
 
 from .catalog import EventRecord
-from .exceptions import IRIAuthError, IRIRequestError, scrub_secrets
+from .exceptions import IRIAuthError, IRIRequestError
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
 
@@ -88,7 +88,7 @@ class OutpostIngestClient:
                         time.sleep(self.retry_backoff_seconds * (2**attempt))
                     continue
                 raise IRIRequestError(
-                    f"Transport error pushing ingest events: {scrub_secrets(str(exc), secrets)}",
+                    f"Transport error pushing ingest events ({type(exc).__name__}).",
                     url="/api/v1/ingest/events",
                     secrets=secrets,
                 ) from None
@@ -99,17 +99,16 @@ class OutpostIngestClient:
                     time.sleep(self.retry_backoff_seconds * (2**attempt))
                 continue
 
-            redacted_body = scrub_secrets(response.text, secrets)[:300]
             if status in (401, 403):
                 raise IRIAuthError(
-                    f"Outpost ingest authentication failed (HTTP {status}): {redacted_body}",
+                    f"Outpost ingest authentication failed (HTTP {status}).",
                     status_code=status,
                     url=str(response.url),
                     secrets=secrets,
                 )
             if status >= 400:
                 raise IRIRequestError(
-                    f"Outpost ingest request failed (HTTP {status}): {redacted_body}",
+                    f"Outpost ingest request failed (HTTP {status}).",
                     status_code=status,
                     url=str(response.url),
                     secrets=secrets,

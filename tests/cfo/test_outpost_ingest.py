@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from MDWFutils.cfo.catalog import EventRecord
-from MDWFutils.cfo.exceptions import IRIAuthError
+from MDWFutils.cfo.exceptions import IRIAuthError, IRIRequestError
 from MDWFutils.cfo.outpost_api import create_workbench_app
 from MDWFutils.cfo.outpost_ingest import OutpostIngestClient
 from MDWFutils.cfo.site import SiteRegistry
@@ -102,7 +102,10 @@ def test_outpost_ingest_client_retries_503_and_scrubs_secrets(
     assert attempts == 3
 
     def always_401(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, text=f"bad Authorization: Bearer {secret}")
+        return httpx.Response(
+            401,
+            text=f"bad Authorization: Bearer {secret} internal=/secret/path echoed=payload-leak",
+        )
 
     fail_client = OutpostIngestClient(
         "https://workbench.example.invalid",
@@ -113,4 +116,44 @@ def test_outpost_ingest_client_retries_503_and_scrubs_secrets(
     with pytest.raises(IRIAuthError) as exc_401:
         fail_client.push_events([ev])
     assert secret not in str(exc_401.value)
+    assert "payload-leak" not in str(exc_401.value)
+    assert "/secret/path" not in str(exc_401.value)
     assert secret not in repr(fail_client)
+
+    def always_500(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="stacktrace secondary_token=abc-secret-2")
+
+    err_client = OutpostIngestClient(
+        "https://workbench.example.invalid",
+        transport=httpx.MockTransport(always_500),
+        max_retries=1,
+        retry_backoff_seconds=0.0,
+    )
+    with pytest.raises(IRIRequestError) as exc_500:
+        err_client.push_events([ev])
+    assert "abc-secret-2" not in str(exc_500.value)
+    assert "stacktrace" not in str(exc_500.value)
+
+
+def test_ingest_api_requires_explicit_non_blank_event_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = FakeCatalogRepository()
+    registry = SiteRegistry.offline_mock()
+    api = TestClient(create_workbench_app(repo, registry))
+    monkeypatch.setenv("CFO_INGEST_TOKEN", "test-ingest-token")
+    headers = {"Authorization": "Bearer test-ingest-token"}
+
+    missing_id = api.post(
+        "/api/v1/ingest/events",
+        headers=headers,
+        json={"events": [{"source": "spool", "event_type": "heartbeat"}]},
+    )
+    assert missing_id.status_code == 422
+
+    blank_id = api.post(
+        "/api/v1/ingest/events",
+        headers=headers,
+        json={"events": [{"event_id": "   ", "source": "spool", "event_type": "heartbeat"}]},
+    )
+    assert blank_id.status_code == 422

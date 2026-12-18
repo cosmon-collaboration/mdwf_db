@@ -218,12 +218,19 @@ class USQCDBenchmarkPack:
         runner_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 
-export CFO_SPOOL_DIR="${{CFO_SPOOL_DIR:-{spool_dir}}}"
+SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
+export CFO_SPOOL_DIR="${{CFO_SPOOL_DIR:-${{SCRIPT_DIR}}/.cfo_spool}}"
 mkdir -p "$CFO_SPOOL_DIR"
 
 EVENT_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 TMP_SPOOL="$CFO_SPOOL_DIR/.tmp_${{EVENT_ID}}.json"
 FINAL_SPOOL="$CFO_SPOOL_DIR/${{EVENT_ID}}.json"
+
+if [ -n "${{CFO_OPERATION_ID:-}}" ]; then
+  OP_ID_JSON="\\"${{CFO_OPERATION_ID}}\\""
+else
+  OP_ID_JSON="null"
+fi
 
 START_TS="$(date -u +%s)"
 {cmd_line}
@@ -236,6 +243,7 @@ cat > "$TMP_SPOOL" <<EOF
   "source": "spool",
   "event_type": "benchmark_metrics",
   "site_id": "{site.site_id}",
+  "operation_id": ${{OP_ID_JSON}},
   "payload": {{
     "code_name": "{parsed.code_name}",
     "gpu_backend": "{gpu_backend}",
