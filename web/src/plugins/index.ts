@@ -1,0 +1,39 @@
+import type { ComponentType } from "react";
+import { Overview } from "../views/Overview";
+
+export interface WorkbenchTabPlugin {
+  id: string;
+  label: string;
+  subtitle: string;
+  badge?: string;
+  component: ComponentType;
+}
+
+/**
+ * Static modular tab registry for the Spin Web Workbench.
+ * Slices 1-3 extend this registry with Jobs, Benchmarks, AI Diagnosis,
+ * and Publish Preview views without changing the application shell.
+ */
+export const workbenchPlugins: WorkbenchTabPlugin[] = [
+  {
+    id: "overview",
+    label: "Overview",
+    subtitle: "Dual-site IRI v2 health & allocations",
+    badge: "IRI v2",
+    component: Overview,
+  },
+];
+
+export function resolveWorkbenchPlugin(
+  pluginId: string | undefined,
+): WorkbenchTabPlugin {
+  const matched = workbenchPlugins.find((plugin) => plugin.id === pluginId);
+  if (matched) {
+    return matched;
+  }
+  const fallback = workbenchPlugins[0];
+  if (!fallback) {
+    throw new Error("No workbench tab plugins are registered.");
+  }
+  return fallback;
+}

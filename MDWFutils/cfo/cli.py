@@ -1,0 +1,369 @@
+"""CLI entrypoint for the Cross-Facility Orchestrator (`cfo`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Optional, TextIO
+
+from .catalog import CatalogRepository, InMemoryCatalogRepository
+from .exceptions import CFOError, scrub_secrets
+from .iri_mapping import parse_resource_status, scrub_schema_skeleton
+from .mcp_server import create_mcp_server
+from .outpost_api import create_workbench_app
+from .site import IRISiteClient, SiteRegistry, collect_site_summaries
+
+
+def _default_static_dir() -> Optional[Path]:
+    env_dir = os.getenv("CFO_STATIC_DIR", "").strip()
+    if env_dir:
+        env_path = Path(env_dir)
+        return env_path if env_path.is_dir() else None
+    for candidate in (
+        Path(__file__).resolve().parents[2] / "web" / "dist",
+        Path.cwd() / "web" / "dist",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _resolve_registry(
+    *,
+    offline_mock: bool,
+    site_config: Optional[str],
+    injected_registry: Optional[SiteRegistry] = None,
+) -> SiteRegistry:
+    if injected_registry is not None:
+        return injected_registry
+    if offline_mock:
+        return SiteRegistry.offline_mock()
+    if site_config:
+        return SiteRegistry.from_yaml(Path(site_config))
+    return SiteRegistry.from_env()
+
+
+def _resolve_repo(
+    injected_repo: Optional[CatalogRepository] = None,
+    *,
+    ensure_indexes: bool = True,
+) -> CatalogRepository:
+    if injected_repo is not None:
+        return injected_repo
+    mongo_url = os.getenv("CFO_MONGO_URL", "").strip()
+    if mongo_url:
+        from ..backends.mongo_catalog import MongoCatalogRepository
+
+        return MongoCatalogRepository(mongo_url, ensure_indexes=ensure_indexes)
+    return InMemoryCatalogRepository()
+
+
+def _cmd_sites(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    try:
+        resolved_registry = _resolve_registry(
+            offline_mock=args.offline_mock,
+            site_config=args.site_config,
+            injected_registry=registry,
+        )
+    except CFOError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    summaries = collect_site_summaries(resolved_registry, include_status=True)
+    if args.json:
+        payload = {"sites": [summary.model_dump(mode="json") for summary in summaries]}
+        print(json.dumps(payload, indent=2), file=stdout)
+        return 0
+
+    for summary in summaries:
+        alloc_desc = (
+            ", ".join(
+                f"{a.project_id}: {a.balance_hours}/{a.allocated_hours} {a.unit}"
+                for a in summary.allocations
+            )
+            or "none"
+        )
+        line = (
+            f"{summary.profile.site_id} ({summary.profile.facility_name}) "
+            f"[{summary.status.state}] allocations=[{alloc_desc}]"
+        )
+        if summary.error:
+            line += f" error={summary.error}"
+        print(line, file=stdout)
+    return 0
+
+
+def _cmd_doctor(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    checks: list[dict[str, Any]] = []
+    redacted_schemas: dict[str, Any] = {}
+    healthy = True
+
+    # 1. Site config & profile
+    resolved_registry: Optional[SiteRegistry] = None
+    profile = None
+    try:
+        resolved_registry = _resolve_registry(
+            offline_mock=args.offline_mock,
+            site_config=args.site_config,
+            injected_registry=registry,
+        )
+        profile = resolved_registry.get_profile(args.site)
+        checks.append({"check": "site_config", "ok": True, "detail": f"Loaded {profile.site_id}"})
+    except CFOError as exc:
+        healthy = False
+        checks.append({"check": "site_config", "ok": False, "detail": scrub_secrets(str(exc))})
+
+    # 2. Token env var (never print token value)
+    token_secret: Optional[str] = None
+    if profile is not None:
+        if profile.auth_provider == "none":
+            checks.append({"check": "auth_env", "ok": True, "detail": "auth_provider=none"})
+        elif not profile.auth_token_env:
+            healthy = False
+            checks.append(
+                {
+                    "check": "auth_env",
+                    "ok": False,
+                    "detail": f"auth_provider={profile.auth_provider} requires auth_token_env",
+                }
+            )
+        else:
+            token_val = os.getenv(profile.auth_token_env, "").strip()
+            if token_val:
+                token_secret = token_val
+                checks.append(
+                    {
+                        "check": "auth_env",
+                        "ok": True,
+                        "detail": f"{profile.auth_token_env} is set",
+                    }
+                )
+            else:
+                healthy = False
+                checks.append(
+                    {
+                        "check": "auth_env",
+                        "ok": False,
+                        "detail": f"{profile.auth_token_env} is unset or empty",
+                    }
+                )
+
+    # 3 & 4. IRI v2 status & account reachability
+    if resolved_registry is not None and profile is not None:
+        client = resolved_registry.get_client(profile.site_id)
+        try:
+            if isinstance(client, IRISiteClient):
+                raw_status = client.get_raw_resource_status()
+                if args.dump_redacted_schema:
+                    redacted_schemas["status_resource"] = scrub_schema_skeleton(raw_status)
+                status = parse_resource_status(
+                    profile.site_id,
+                    profile.default_resource_id,
+                    raw_status,
+                )
+            else:
+                status = client.get_resource_status()
+            checks.append(
+                {
+                    "check": "iri_status",
+                    "ok": True,
+                    "detail": f"resource={status.resource_id} state={status.state}",
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            healthy = False
+            checks.append(
+                {
+                    "check": "iri_status",
+                    "ok": False,
+                    "detail": scrub_secrets(str(exc), (token_secret,)),
+                }
+            )
+
+        try:
+            if isinstance(client, IRISiteClient):
+                raw_whoami = client.get_raw_whoami()
+                raw_projects = client.get_raw_projects()
+                raw_allocs, allocations = client.get_raw_allocations(projects_payload=raw_projects)
+                if args.dump_redacted_schema:
+                    redacted_schemas["account_whoami"] = scrub_schema_skeleton(raw_whoami)
+                    redacted_schemas["account_projects"] = scrub_schema_skeleton(raw_projects)
+                    redacted_schemas["account_allocations"] = [
+                        scrub_schema_skeleton(item) for item in raw_allocs
+                    ]
+            else:
+                allocations = client.get_allocations()
+            checks.append(
+                {
+                    "check": "iri_account",
+                    "ok": True,
+                    "detail": f"allocations={len(allocations)}",
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            healthy = False
+            checks.append(
+                {
+                    "check": "iri_account",
+                    "ok": False,
+                    "detail": scrub_secrets(str(exc), (token_secret,)),
+                }
+            )
+
+    # 5. MongoDB ping if CFO_MONGO_URL is configured (or injected repo provided)
+    mongo_url = os.getenv("CFO_MONGO_URL", "").strip()
+    if repo is not None or mongo_url:
+        try:
+            active_repo = _resolve_repo(repo, ensure_indexes=False)
+            active_repo.ping()
+            checks.append(
+                {
+                    "check": "catalog_ping",
+                    "ok": True,
+                    "detail": f"backend={getattr(active_repo, 'backend_name', 'unknown')}",
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            healthy = False
+            checks.append(
+                {
+                    "check": "catalog_ping",
+                    "ok": False,
+                    "detail": scrub_secrets(str(exc), (mongo_url, token_secret)),
+                }
+            )
+    else:
+        checks.append(
+            {
+                "check": "catalog_ping",
+                "ok": True,
+                "detail": "skipped (CFO_MONGO_URL unset)",
+            }
+        )
+
+    for item in checks:
+        mark = "PASS" if item["ok"] else "FAIL"
+        print(f"[{mark}] {item['check']}: {item['detail']}", file=stdout)
+
+    if args.dump_redacted_schema:
+        print(json.dumps({"redacted_schema": redacted_schemas}, indent=2), file=stdout)
+
+    return 0 if healthy else 1
+
+
+def _cmd_serve(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+) -> int:
+    import uvicorn
+
+    resolved_registry = _resolve_registry(
+        offline_mock=args.offline_mock,
+        site_config=args.site_config,
+        injected_registry=registry,
+    )
+    resolved_repo = _resolve_repo(repo)
+    static_dir = Path(args.static_dir) if args.static_dir else _default_static_dir()
+    app = create_workbench_app(resolved_repo, resolved_registry, static_dir=static_dir)
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
+def _cmd_mcp_serve(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+) -> int:
+    resolved_registry = _resolve_registry(
+        offline_mock=args.offline_mock,
+        site_config=args.site_config,
+        injected_registry=registry,
+    )
+    resolved_repo = _resolve_repo(repo)
+    server = create_mcp_server(resolved_repo, resolved_registry)
+    server.run()
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="cfo",
+        description="Cross-Facility Orchestrator (CFO) CLI",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    sites_p = subparsers.add_parser("sites", help="List configured DOE IRI v2 sites")
+    sites_p.add_argument("--json", action="store_true", help="Emit snake_case JSON")
+    sites_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    sites_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+
+    doctor_p = subparsers.add_parser("doctor", help="Verify site config, IRI v2 routes, and MongoDB")
+    doctor_p.add_argument("--site", required=True, help="Target site_id to inspect")
+    doctor_p.add_argument(
+        "--dump-redacted-schema",
+        action="store_true",
+        help="Emit key/type JSON schema skeleton with values scrubbed",
+    )
+    doctor_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    doctor_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+
+    serve_p = subparsers.add_parser("serve", help="Run the FastAPI Workbench server")
+    serve_p.add_argument("--host", default="0.0.0.0", help="Bind host")
+    serve_p.add_argument("--port", type=int, default=8000, help="Bind port")
+    serve_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    serve_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+    serve_p.add_argument("--static-dir", default=None, help="Path to built SPA static directory")
+
+    mcp_p = subparsers.add_parser("mcp-serve", help="Run the CFO MCP server over stdio")
+    mcp_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    mcp_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+
+    return parser
+
+
+def run_cli(
+    argv: Optional[Sequence[str]] = None,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.command == "sites":
+        return _cmd_sites(args, registry=registry, stdout=stdout)
+    if args.command == "doctor":
+        return _cmd_doctor(args, registry=registry, repo=repo, stdout=stdout)
+    if args.command == "serve":
+        return _cmd_serve(args, registry=registry, repo=repo)
+    if args.command == "mcp-serve":
+        return _cmd_mcp_serve(args, registry=registry, repo=repo)
+    parser.error(f"Unknown command: {args.command}")
+    return 2
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Console script entrypoint for `cfo`."""
+    return run_cli(argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
