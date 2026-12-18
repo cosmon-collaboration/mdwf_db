@@ -31,3 +31,16 @@ Canonical domain vocabulary for this repository. Definitions describe domain con
 * **Configuration (`cfg`):** The `lattice` Domain Scheme alias for a **Sample Key**—an individual saved gauge field snapshot along an HMC trajectory stream (together with any companion random-number-generator checkpoint).
 * **Thermalization Threshold (`C_therm`):** The configuration index at and above which an Ensemble is treated as equilibrated for production measurement completeness and statistical analysis.
 * **Valence / Smearing Variant:** Measurement parameters (such as partially quenched valence quark masses, quark-subset combinations, or gauge-link smearing step counts) that distinguish multiple measurement streams computed on the same underlying Ensemble configurations.
+
+## Cross-Facility Orchestration & AI Operations *(designed, not yet implemented)*
+
+* **Cross-Facility Orchestrator (CFO):** The open-source private collaboration layer combining site-local Drop-In Outposts, a portable Workbench, a backend-agnostic metadata catalog, and AI-accessible operational tooling to coordinate multi-facility workflows and publish curated datasets to the American Science Cloud (AmSC).
+* **Drop-In Outpost:** A site-proximal adapter or lightweight service bridging one HPC facility's compute, storage, and telemetry boundary to a collaboration Workbench without exposing direct database credentials on compute nodes.
+* **Workbench:** The collaboration-facing control plane (API and modular Web UI) that unifies site Outposts, job planning and approval, benchmark comparison, log diagnosis, and redacted dataset publication preview.
+* **DOE IRI Facility API:** The Department of Energy Integrated Research Infrastructure standard HTTP interface for federated facility status, project allocations, job submission with idempotency keys, small-file staging, and asynchronous task tracking.
+* **Site Profile:** A declarative configuration describing one computing facility's IRI endpoint, default compute resource, authentication token source, storage root prefixes, toolchain defaults, and supported capabilities.
+* **Canonical Job Spec:** A scheduler-agnostic compute specification expressing executable, arguments, working directory, resources, dependencies, and spool location before site-specific translation to a facility API payload.
+* **Storage Location:** A site- and tier-qualified logical address (`site_id`, `tier`, canonical URI, and relative root) decoupling Dataset identity from facility-specific filesystem mount prefixes.
+* **Workbench Tab Plugin:** A registered modular UI view contributing domain- or workflow-specific screens into the generic Workbench shell without coupling the shell to one scientific discipline.
+* **MCP Server:** A Model Context Protocol interface exposing read, dry-run planning, guarded submission, validation, log diagnosis, optimization, and publish-preview tools to AI agents.
+
