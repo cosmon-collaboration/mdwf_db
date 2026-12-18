@@ -1,0 +1,5 @@
+[2026-12-18T14:25:10Z] QUDA DomainWall staggered/DWF solver running on 2 nodes (8 GPUs)
+[2026-12-18T14:25:11Z] Iteration 120: residual = 1.42e-05
+[2026-12-18T14:55:10Z] slurmstepd: error: *** JOB 38492011 ON nid002104 CANCELLED AT 2026-12-18T14:55:10 DUE TO TIME LIMIT ***
+srun: Job step aborted: Waiting up to 32 seconds for job step to finish.
+srun: error: nid002104: tasks 0-7: Terminated

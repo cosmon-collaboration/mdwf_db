@@ -12,7 +12,14 @@ from typing import Any, Optional
 
 from pydantic import ValidationError
 
-from .catalog import BuildRecord, CatalogRepository, DatasetRecord, EventRecord, OperationRecord
+from .catalog import (
+    BenchmarkRecord,
+    BuildRecord,
+    CatalogRepository,
+    DatasetRecord,
+    EventRecord,
+    OperationRecord,
+)
 from .exceptions import (
     CFOError,
     CatalogConflictError,
@@ -23,8 +30,10 @@ from .exceptions import (
     scrub_secrets,
 )
 from .jobs import CanonicalJobSpec, JobHandle, JobPlan, JobState, WorkflowPack, compute_idempotency_key
+from .log_diagnosis import LogDiagnosisEngine, extract_pack_params
 from .site import SiteProfile, SiteRegistry
 from .storage import StorageLocation, StorageStagingService, StorageTier
+from .validation import ValidationEngine
 
 
 def _rewrite_prefix(path: str, old_base: str, new_base: str) -> str:
@@ -132,10 +141,15 @@ class JobOrchestrator:
         registry: SiteRegistry,
         staging_service: StorageStagingService,
         packs: Sequence[WorkflowPack] | dict[str, WorkflowPack],
+        *,
+        validation_engine: Optional[ValidationEngine] = None,
+        log_diagnosis: Optional[LogDiagnosisEngine] = None,
     ) -> None:
         self.repo = repo
         self.registry = registry
         self.staging_service = staging_service
+        self.validation_engine = validation_engine or ValidationEngine(repo)
+        self.log_diagnosis = log_diagnosis or LogDiagnosisEngine(repo)
         if isinstance(packs, dict):
             self._packs = dict(packs)
         else:
@@ -355,4 +369,120 @@ class JobOrchestrator:
                 "updated_at": datetime.now(timezone.utc),
             }
         )
+
+        if snapshot.state == JobState.COMPLETED:
+            spool_events = self.repo.list_events(source="spool", operation_id=op.operation_id)
+            bm_event = next(
+                (
+                    ev
+                    for ev in spool_events
+                    if ev.event_type == "benchmark_metrics"
+                    or "throughput_gflops" in ev.payload
+                    or "wall_seconds" in ev.payload
+                ),
+                None,
+            )
+            metrics_for_validation: dict[str, Any] = {}
+            if bm_event is not None:
+                payload = dict(bm_event.payload or {})
+                metrics_for_validation = dict(payload)
+                benchmark_id = f"bm-{op.operation_id}"
+                existing_bm = self.repo.get_benchmark(benchmark_id)
+                params_used = extract_pack_params(op) or dict(payload.get("params_used") or {})
+                nodes_count = max(1, int(params_used.get("nodes") or payload.get("nodes") or 1))
+                gpus_per_node = int(params_used.get("gpus_per_node") or payload.get("gpus_per_node") or 0)
+                gpu_count = (
+                    max(0, int(payload["gpu_count"]))
+                    if payload.get("gpu_count") is not None
+                    else max(0, nodes_count * gpus_per_node)
+                )
+                wall_seconds = float(payload.get("wall_seconds", 0.0))
+                benchmark = BenchmarkRecord(
+                    benchmark_id=benchmark_id,
+                    operation_id=op.operation_id,
+                    site_id=op.site_id,
+                    build_id=op.build_id,
+                    code_name=str(params_used.get("code_name") or payload.get("code_name") or "grid"),
+                    problem_size=str(
+                        params_used.get("lattice_volume")
+                        or payload.get("problem_size")
+                        or payload.get("lattice_volume")
+                        or "unknown"
+                    ),
+                    node_count=nodes_count,
+                    gpu_count=gpu_count,
+                    wall_seconds=wall_seconds,
+                    throughput_gflops=float(payload.get("throughput_gflops", 0.0)),
+                    time_to_solution_s=float(payload.get("time_to_solution_s", wall_seconds)),
+                    memory_hwm_gb=float(payload.get("memory_hwm_gb", 0.0)),
+                    solver_iterations=max(0, int(payload.get("solver_iterations", 0))),
+                    params_used=params_used,
+                    metrics_json=payload,
+                    recorded_at=existing_bm.recorded_at if existing_bm is not None else bm_event.created_at,
+                )
+                if existing_bm is None:
+                    self.repo.upsert_benchmark(benchmark)
+                updated = updated.model_copy(
+                    update={
+                        "result_summary": {
+                            **updated.result_summary,
+                            "benchmark_id": benchmark_id,
+                            "code_name": benchmark.code_name,
+                            "throughput_gflops": benchmark.throughput_gflops,
+                            "wall_seconds": benchmark.wall_seconds,
+                            "time_to_solution_s": benchmark.time_to_solution_s,
+                            "memory_hwm_gb": benchmark.memory_hwm_gb,
+                        }
+                    }
+                )
+
+            persisted = self.repo.upsert_operation(updated)
+            if persisted.validation is None:
+                dataset = self.repo.get_dataset(op.dataset_id) if op.dataset_id else None
+                build = self.repo.get_build(op.build_id) if op.build_id else None
+                report = self.validation_engine.validate_operation(
+                    persisted,
+                    dataset=dataset,
+                    build=build,
+                    metrics=metrics_for_validation,
+                )
+                return self.repo.get_operation(op.operation_id) or persisted.model_copy(
+                    update={"validation": report}
+                )
+            return persisted
+
+        if snapshot.state in {JobState.FAILED, JobState.TIMEOUT}:
+            existing_diag = (
+                self.repo.get_log_entry(updated.diagnosis_id) if updated.diagnosis_id else None
+            )
+            if existing_diag is None:
+                raw_stderr = ""
+                if op.plan is not None:
+                    try:
+                        raw_stderr = client.read_file_tail(op.plan.spec.stderr_path)
+                    except IRIRequestError:
+                        raw_stderr = ""
+                if not raw_stderr.strip():
+                    raw_stderr = (
+                        op.error
+                        or f"Job ended in state {snapshot.state.value} (exit_code={snapshot.exit_code})"
+                    )
+                safe_stderr = scrub_secrets(raw_stderr)
+                site_limits = self.registry.get_profile(op.site_id).resource_limits
+                log_entry = self.log_diagnosis.diagnose_operation(
+                    updated,
+                    safe_stderr,
+                    stream="stderr",
+                    persist=True,
+                    log_id=f"log-{op.operation_id}",
+                    max_walltime_minutes=site_limits.max_walltime_minutes,
+                )
+                updated = updated.model_copy(
+                    update={
+                        "diagnosis_id": log_entry.log_id,
+                        "error": updated.error or log_entry.summary,
+                    }
+                )
+            return self.repo.upsert_operation(updated)
+
         return self.repo.upsert_operation(updated)

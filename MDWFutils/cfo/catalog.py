@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import uuid
 from collections.abc import Sequence
@@ -15,12 +16,17 @@ from .jobs import JobPlan, JobState
 from .storage import StorageLocation, ensure_utc_datetime
 
 __all__ = [
+    "BenchmarkRecord",
     "BuildRecord",
     "CatalogRepository",
     "DatasetRecord",
+    "DefaultsRecord",
     "EventRecord",
     "InMemoryCatalogRepository",
+    "LogEntryRecord",
     "OperationRecord",
+    "ValidationCheck",
+    "ValidationReport",
     "ensure_utc_datetime",
 ]
 
@@ -90,6 +96,109 @@ class BuildRecord(BaseModel):
         return ensure_utc_datetime(value)
 
 
+class ValidationCheck(BaseModel):
+    """Single validation gate check result."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(..., min_length=1)
+    passed: bool
+    observed: Any
+    threshold: Any
+    message: str
+
+
+class ValidationReport(BaseModel):
+    """Validation report embedded on OperationRecord.validation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    validation_id: str = Field(..., min_length=1)
+    operation_id: str = Field(..., min_length=1)
+    dataset_id: Optional[str] = None
+    passed: bool
+    checks: list[ValidationCheck] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("created_at")
+    @classmethod
+    def _validate_created_at(cls, value: datetime) -> datetime:
+        return ensure_utc_datetime(value)
+
+
+class BenchmarkRecord(BaseModel):
+    """Structured cross-facility benchmark telemetry record in cfo_benchmarks."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    benchmark_id: str = Field(..., min_length=1)
+    operation_id: str = Field(..., min_length=1)
+    site_id: str = Field(..., min_length=1)
+    build_id: Optional[str] = None
+    code_name: str = Field(..., min_length=1)
+    problem_size: str = Field(..., min_length=1)
+    node_count: int = Field(..., ge=1)
+    gpu_count: int = Field(..., ge=0)
+    wall_seconds: float
+    throughput_gflops: float
+    time_to_solution_s: float
+    memory_hwm_gb: float
+    solver_iterations: int = Field(default=0, ge=0)
+    params_used: dict[str, Any] = Field(default_factory=dict)
+    metrics_json: dict[str, Any] = Field(default_factory=dict)
+    recorded_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("recorded_at")
+    @classmethod
+    def _validate_recorded_at(cls, value: datetime) -> datetime:
+        return ensure_utc_datetime(value)
+
+
+class LogEntryRecord(BaseModel):
+    """Classified HPC job failure log and remediation record in cfo_log_entries."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    log_id: str = Field(..., min_length=1)
+    operation_id: str = Field(..., min_length=1)
+    site_id: str = Field(..., min_length=1)
+    stream: Literal["stdout", "stderr", "solver"] = "stderr"
+    error_class: str = Field(..., min_length=1)
+    severity: Literal["info", "warn", "error", "fatal"] = "error"
+    summary: str = Field(..., min_length=1)
+    excerpt: str = ""
+    suggested_fix: str = ""
+    suggested_patch: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("created_at")
+    @classmethod
+    def _validate_created_at(cls, value: datetime) -> datetime:
+        return ensure_utc_datetime(value)
+
+
+class DefaultsRecord(BaseModel):
+    """Run-bound versioned parameter defaults record in cfo_defaults."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope_key: str = Field(..., min_length=1)
+    version: int = Field(..., ge=1)
+    is_active: bool = True
+    params: dict[str, Any] = Field(default_factory=dict)
+    source_benchmark_id: str = Field(..., min_length=1)
+    source_operation_id: str = Field(..., min_length=1)
+    source_validation_id: str = Field(..., min_length=1)
+    previous_version: Optional[int] = None
+    rationale: str = ""
+    promoted_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("promoted_at")
+    @classmethod
+    def _validate_promoted_at(cls, value: datetime) -> datetime:
+        return ensure_utc_datetime(value)
+
+
 class OperationRecord(BaseModel):
     """Cross-facility job operation record persisted in cfo_operations."""
 
@@ -106,7 +215,7 @@ class OperationRecord(BaseModel):
     dataset_id: Optional[str] = None
     build_id: Optional[str] = None
     plan: Optional[JobPlan] = None
-    validation: Optional[dict[str, Any]] = None
+    validation: Optional[ValidationReport] = None
     diagnosis_id: Optional[str] = None
     result_summary: dict[str, Any] = Field(default_factory=dict)
     error: Optional[str] = None
@@ -198,6 +307,82 @@ class CatalogRepository(Protocol):
 
     def claim_planned_operation(self, plan_id: str) -> Optional[OperationRecord]: ...
 
+    def upsert_benchmark(self, record: BenchmarkRecord) -> BenchmarkRecord: ...
+
+    def get_benchmark(self, benchmark_id: str) -> Optional[BenchmarkRecord]: ...
+
+    def list_benchmarks(
+        self,
+        code_name: Optional[str] = None,
+        site_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> list[BenchmarkRecord]: ...
+
+    def upsert_log_entry(self, record: LogEntryRecord) -> LogEntryRecord: ...
+
+    def get_log_entry(self, log_id: str) -> Optional[LogEntryRecord]: ...
+
+    def search_logs(
+        self,
+        query: Optional[str] = None,
+        error_class: Optional[str] = None,
+        operation_id: Optional[str] = None,
+        limit: int = 20,
+    ) -> list[LogEntryRecord]: ...
+
+    def get_active_defaults(self, scope_key: str) -> Optional[DefaultsRecord]: ...
+
+    def list_defaults(self, scope_key: Optional[str] = None) -> list[DefaultsRecord]: ...
+
+    def promote_defaults_record(
+        self,
+        scope_key: str,
+        params: dict[str, Any],
+        source_benchmark_id: str,
+        source_operation_id: str,
+        source_validation_id: str,
+        rationale: str,
+    ) -> DefaultsRecord: ...
+
+
+_TEXT_STOPWORDS = frozenset(
+    {"a", "an", "and", "as", "at", "by", "for", "in", "is", "of", "on", "or", "the", "to", "with"}
+)
+
+
+def _score_log_entry(entry: LogEntryRecord, query: str) -> int:
+    q_clean = query.strip().lower()
+    if not q_clean:
+        return 1
+    raw_tokens = re.findall(r"[a-z0-9_]+", q_clean)
+    tokens = [tok for tok in raw_tokens if len(tok) >= 2 and tok not in _TEXT_STOPWORDS]
+    if not tokens:
+        tokens = [tok for tok in raw_tokens if tok] or q_clean.split()
+
+    summary_l = entry.summary.lower()
+    fix_l = entry.suggested_fix.lower()
+    excerpt_l = entry.excerpt.lower()
+    err_l = entry.error_class.lower()
+
+    summary_words = set(re.findall(r"[a-z0-9_]+", summary_l))
+    fix_words = set(re.findall(r"[a-z0-9_]+", fix_l))
+    excerpt_words = set(re.findall(r"[a-z0-9_]+", excerpt_l))
+    err_words = set(re.findall(r"[a-z0-9_]+", err_l))
+
+    score = 0
+    for tok in set(tokens):
+        if tok in summary_words:
+            score += 4
+        if tok in fix_words:
+            score += 3
+        if tok in err_words:
+            score += 3
+        if tok in excerpt_words:
+            score += 1
+    if q_clean in summary_l or q_clean in fix_l:
+        score += 5
+    return score
+
 
 class InMemoryCatalogRepository:
     """Thread-safe in-memory CatalogRepository for --offline-mock CLI and tests."""
@@ -209,6 +394,9 @@ class InMemoryCatalogRepository:
         self._datasets: dict[str, DatasetRecord] = {}
         self._builds: dict[str, BuildRecord] = {}
         self._operations: dict[str, OperationRecord] = {}
+        self._benchmarks: dict[str, BenchmarkRecord] = {}
+        self._log_entries: dict[str, LogEntryRecord] = {}
+        self._defaults: dict[tuple[str, int], DefaultsRecord] = {}
 
     @property
     def backend_name(self) -> str:
@@ -399,3 +587,137 @@ class InMemoryCatalogRepository:
                     self._operations[op_id] = claimed
                     return claimed
             return None
+
+    def upsert_benchmark(self, record: BenchmarkRecord) -> BenchmarkRecord:
+        with self._lock:
+            self._benchmarks[record.benchmark_id] = record
+            return record
+
+    def get_benchmark(self, benchmark_id: str) -> Optional[BenchmarkRecord]:
+        with self._lock:
+            return self._benchmarks.get(benchmark_id)
+
+    def list_benchmarks(
+        self,
+        code_name: Optional[str] = None,
+        site_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> list[BenchmarkRecord]:
+        if limit <= 0:
+            return []
+        with self._lock:
+            items = [
+                bm
+                for bm in self._benchmarks.values()
+                if (code_name is None or bm.code_name == code_name)
+                and (site_id is None or bm.site_id == site_id)
+            ]
+        items.sort(key=lambda bm: (bm.recorded_at, bm.benchmark_id), reverse=True)
+        return items[:limit]
+
+    def upsert_log_entry(self, record: LogEntryRecord) -> LogEntryRecord:
+        with self._lock:
+            self._log_entries[record.log_id] = record
+            return record
+
+    def get_log_entry(self, log_id: str) -> Optional[LogEntryRecord]:
+        with self._lock:
+            return self._log_entries.get(log_id)
+
+    def search_logs(
+        self,
+        query: Optional[str] = None,
+        error_class: Optional[str] = None,
+        operation_id: Optional[str] = None,
+        limit: int = 20,
+    ) -> list[LogEntryRecord]:
+        if limit <= 0:
+            return []
+        with self._lock:
+            candidates = [
+                entry
+                for entry in self._log_entries.values()
+                if (error_class is None or entry.error_class == error_class)
+                and (operation_id is None or entry.operation_id == operation_id)
+            ]
+        if query is not None and query.strip():
+            scored: list[tuple[int, LogEntryRecord]] = []
+            for entry in candidates:
+                score = _score_log_entry(entry, query)
+                if score > 0:
+                    scored.append((score, entry))
+            scored.sort(
+                key=lambda item: (item[0], item[1].created_at, item[1].log_id),
+                reverse=True,
+            )
+            return [entry for _, entry in scored[:limit]]
+
+        candidates.sort(key=lambda entry: (entry.created_at, entry.log_id), reverse=True)
+        return candidates[:limit]
+
+    def get_active_defaults(self, scope_key: str) -> Optional[DefaultsRecord]:
+        with self._lock:
+            active = [
+                rec
+                for rec in self._defaults.values()
+                if rec.scope_key == scope_key and rec.is_active
+            ]
+        if not active:
+            return None
+        active.sort(key=lambda rec: (rec.version, rec.promoted_at), reverse=True)
+        return active[0]
+
+    def list_defaults(self, scope_key: Optional[str] = None) -> list[DefaultsRecord]:
+        with self._lock:
+            items = [
+                rec
+                for rec in self._defaults.values()
+                if scope_key is None or rec.scope_key == scope_key
+            ]
+        items.sort(key=lambda rec: (rec.promoted_at, rec.version, rec.scope_key), reverse=True)
+        return items
+
+    def promote_defaults_record(
+        self,
+        scope_key: str,
+        params: dict[str, Any],
+        source_benchmark_id: str,
+        source_operation_id: str,
+        source_validation_id: str,
+        rationale: str,
+    ) -> DefaultsRecord:
+        with self._lock:
+            scope_records = [
+                (key, rec)
+                for key, rec in self._defaults.items()
+                if rec.scope_key == scope_key
+            ]
+            max_version = max((rec.version for _, rec in scope_records), default=0)
+            active_records = [rec for _, rec in scope_records if rec.is_active]
+            previous_version: Optional[int]
+            if active_records:
+                previous_version = max(rec.version for rec in active_records)
+            elif max_version > 0:
+                previous_version = max_version
+            else:
+                previous_version = None
+
+            for key, rec in scope_records:
+                if rec.is_active:
+                    self._defaults[key] = rec.model_copy(update={"is_active": False})
+
+            next_version = max_version + 1
+            promoted = DefaultsRecord(
+                scope_key=scope_key,
+                version=next_version,
+                is_active=True,
+                params=dict(params),
+                source_benchmark_id=source_benchmark_id,
+                source_operation_id=source_operation_id,
+                source_validation_id=source_validation_id,
+                previous_version=previous_version,
+                rationale=rationale,
+                promoted_at=datetime.now(timezone.utc),
+            )
+            self._defaults[(scope_key, next_version)] = promoted
+            return promoted

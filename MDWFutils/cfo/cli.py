@@ -14,6 +14,7 @@ from .catalog import CatalogRepository, InMemoryCatalogRepository
 from .exceptions import CFOError, scrub_secrets
 from .iri_mapping import parse_resource_status, scrub_schema_skeleton
 from .mcp_server import create_mcp_server
+from .optimizer import OptimizationEngine
 from .orchestrator import JobOrchestrator
 from .outpost_api import create_workbench_app
 from .packs import USQCDBenchmarkPack
@@ -448,6 +449,50 @@ def _cmd_mcp_serve(
     return 0
 
 
+def _cmd_benchmarks(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    try:
+        resolved_registry = _resolve_registry(
+            offline_mock=args.offline_mock,
+            site_config=args.site_config,
+            injected_registry=registry,
+        )
+        resolved_repo = _resolve_repo(repo)
+        orchestrator = _build_orchestrator(resolved_repo, resolved_registry)
+        optimizer = OptimizationEngine(resolved_repo, orchestrator)
+        rows = optimizer.compare_benchmarks(
+            code_name=args.code,
+            site_ids=[args.site] if args.site else None,
+            limit=args.limit,
+        )
+    except CFOError as exc:
+        print(f"Error: {scrub_secrets(str(exc))}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps({"benchmarks": rows}, indent=2), file=stdout)
+        return 0
+
+    if not rows:
+        print("No benchmarks recorded.", file=stdout)
+        return 0
+
+    for row in rows:
+        print(
+            f"{row['benchmark_id']} site={row['site_id']} code={row['code_name']} "
+            f"gflops={row['throughput_gflops']} speedup={row['speedup_vs_baseline']}x "
+            f"tts={row['time_to_solution_s']}s hwm={row['memory_hwm_gb']}GB "
+            f"validated={row['validation_passed']} op={row['operation_id']}",
+            file=stdout,
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cfo",
@@ -505,6 +550,14 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
     mcp_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
 
+    bench_p = subparsers.add_parser("benchmarks", help="Compare cross-facility benchmark runs")
+    bench_p.add_argument("--code", default=None, help="Filter by USQCD code name (grid/quda/wit)")
+    bench_p.add_argument("--site", default=None, help="Filter by site_id")
+    bench_p.add_argument("--limit", type=int, default=20, help="Maximum benchmark rows to return")
+    bench_p.add_argument("--json", action="store_true", help="Emit snake_case JSON")
+    bench_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    bench_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+
     return parser
 
 
@@ -531,6 +584,8 @@ def run_cli(
         return _cmd_serve(args, registry=registry, repo=repo)
     if args.command == "mcp-serve":
         return _cmd_mcp_serve(args, registry=registry, repo=repo)
+    if args.command == "benchmarks":
+        return _cmd_benchmarks(args, registry=registry, repo=repo, stdout=stdout)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

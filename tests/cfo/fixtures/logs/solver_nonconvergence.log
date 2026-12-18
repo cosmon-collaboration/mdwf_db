@@ -1,0 +1,6 @@
+[2026-12-18T14:30:01Z] Grid Mixed-Precision Conjugate Gradient starting (precision=mixed, tol=1e-10)
+[2026-12-18T14:30:18Z] Iter 500: |r|/|b| = 3.81e-02
+[2026-12-18T14:30:35Z] Iter 1000: |r|/|b| = NaN
+[2026-12-18T14:30:35Z] ERROR: CG failed to converge after 1000 iterations (residual=NaN)
+[2026-12-18T14:30:35Z] Aborting inverter step; did not converge within max_iter=1000
+srun: error: nid001888: task 0: Exited with exit code 2
