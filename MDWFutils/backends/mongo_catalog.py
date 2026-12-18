@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from pymongo import ASCENDING, DESCENDING, MongoClient
@@ -10,6 +11,19 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from ..cfo.catalog import EventRecord
 from ..cfo.exceptions import CFOError
+
+_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _utc_epoch_micros(value: datetime) -> int:
+    """Return exact integer microseconds since the UTC epoch without float rounding."""
+    delta = value.astimezone(timezone.utc) - _UTC_EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _datetime_from_epoch_micros(micros: int) -> datetime:
+    """Reconstruct an exact microsecond-precision UTC datetime from epoch microseconds."""
+    return _UTC_EPOCH + timedelta(microseconds=micros)
 
 
 class MongoCatalogRepository:
@@ -44,7 +58,9 @@ class MongoCatalogRepository:
         """Ensure additive Slice 0 CFO collection indexes exist."""
         try:
             self.cfo_events.create_index("event_id", unique=True)
-            self.cfo_events.create_index([("source", ASCENDING), ("created_at", DESCENDING)])
+            self.cfo_events.create_index(
+                [("source", ASCENDING), ("created_at_us", DESCENDING), ("event_id", DESCENDING)]
+            )
         except PyMongoError as exc:
             raise CFOError(f"Failed to ensure MongoDB CFO indexes: {exc}") from exc
 
@@ -61,8 +77,10 @@ class MongoCatalogRepository:
         inserted = 0
         for event in events:
             doc = event.model_dump(mode="json")
-            # Store native UTC datetime so MongoDB sorts chronologically identically to Python.
+            # Keep native BSON UTC datetime (for MongoDB TTL/date queries) plus exact integer
+            # epoch microseconds so sub-millisecond ordering matches Python/FakeCatalogRepository.
             doc["created_at"] = event.created_at
+            doc["created_at_us"] = _utc_epoch_micros(event.created_at)
             try:
                 self.cfo_events.insert_one(doc)
                 inserted += 1
@@ -89,10 +107,17 @@ class MongoCatalogRepository:
         try:
             cursor = (
                 self.cfo_events.find(query, {"_id": 0})
-                .sort([("created_at", DESCENDING), ("event_id", DESCENDING)])
+                .sort([("created_at_us", DESCENDING), ("event_id", DESCENDING)])
                 .limit(limit)
             )
-            return [EventRecord.model_validate(doc) for doc in cursor]
+            results: list[EventRecord] = []
+            for raw_doc in cursor:
+                doc = dict(raw_doc)
+                micros = doc.pop("created_at_us", None)
+                if isinstance(micros, int):
+                    doc["created_at"] = _datetime_from_epoch_micros(micros)
+                results.append(EventRecord.model_validate(doc))
+            return results
         except PyMongoError as exc:
             raise CFOError(f"Failed to query CFO events: {exc}") from exc
 

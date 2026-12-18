@@ -259,12 +259,36 @@ def test_mongo_catalog_stores_native_utc_datetime_and_sorts_chronologically(
 
     inserted_docs: list[dict[str, Any]] = []
 
+    class _FakeCursor:
+        def __init__(self, docs: list[dict[str, Any]]) -> None:
+            self._docs = list(docs)
+
+        def sort(self, keys: list[tuple[str, int]]) -> _FakeCursor:
+            for field, direction in reversed(keys):
+                self._docs.sort(key=lambda d: d[field], reverse=(direction < 0))
+            return self
+
+        def limit(self, n: int) -> _FakeCursor:
+            self._docs = self._docs[:n]
+            return self
+
+        def __iter__(self):
+            return iter(self._docs)
+
     class _FakeCollection:
         def create_index(self, *args: Any, **kwargs: Any) -> str:
             return "idx"
 
         def insert_one(self, doc: dict[str, Any]) -> None:
-            inserted_docs.append(doc)
+            # Simulate MongoDB BSON millisecond truncation on created_at while preserving int64 created_at_us.
+            stored = dict(doc)
+            dt = stored["created_at"]
+            stored["created_at"] = dt.replace(microsecond=(dt.microsecond // 1000) * 1000)
+            inserted_docs.append(stored)
+
+        def find(self, query: dict[str, Any], projection: dict[str, Any]) -> _FakeCursor:
+            matched = [d for d in inserted_docs if all(d.get(k) == v for k, v in query.items())]
+            return _FakeCursor(matched)
 
     class _FakeDb:
         cfo_events = _FakeCollection()
@@ -290,15 +314,27 @@ def test_mongo_catalog_stores_native_utc_datetime_and_sorts_chronologically(
     repo = mongo_mod.MongoCatalogRepository("mongodb://example.invalid/cfo", ensure_indexes=False)
     assert created_clients[0].kwargs.get("tz_aware") is True
 
-    ev = EventRecord(
-        event_id="dt-check",
+    # Two events within the SAME millisecond where the older event has a lexicographically larger event_id
+    ev_older = EventRecord(
+        event_id="zzz-older",
         source="mcp",
         event_type="ping",
-        created_at=datetime(2026, 12, 18, 12, 0, 0, 100000, tzinfo=timezone.utc),
+        created_at=datetime(2026, 12, 18, 12, 0, 0, 100100, tzinfo=timezone.utc),
     )
-    assert repo.ingest_events([ev]) == 1
+    ev_newer = EventRecord(
+        event_id="aaa-newer",
+        source="mcp",
+        event_type="ping",
+        created_at=datetime(2026, 12, 18, 12, 0, 0, 100900, tzinfo=timezone.utc),
+    )
+    assert repo.ingest_events([ev_older, ev_newer]) == 2
     assert isinstance(inserted_docs[0]["created_at"], datetime)
     assert inserted_docs[0]["created_at"].tzinfo == timezone.utc
+
+    listed = repo.list_events(source="mcp", limit=2)
+    assert [ev.event_id for ev in listed] == ["aaa-newer", "zzz-older"]
+    assert listed[0].created_at == ev_newer.created_at
+    assert listed[1].created_at == ev_older.created_at
 
 
 @pytest.mark.integration
