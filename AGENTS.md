@@ -13,6 +13,7 @@ Load the matching reference before editing files in that branch:
 | Changing runtime env vars, NERSC paths, or CLI workflows | `docs/operating.md` |
 | Preparing commits, hooks, or PRs | `docs/design-review.md`, `CONTRIBUTING.md` |
 | Choosing the next roadmap slice or open check | `docs/TODO.txt` |
+| Implementing Cross-Facility Orchestrator (CFO) vertical slices | `docs/cfo/README.md`, `docs/cfo/agent-playbook.md`, `docs/cfo/architecture-spec.md` |
 
 ## Hard Invariants
 
