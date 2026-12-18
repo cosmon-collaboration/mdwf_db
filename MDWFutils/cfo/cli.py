@@ -14,8 +14,11 @@ from .catalog import CatalogRepository, InMemoryCatalogRepository
 from .exceptions import CFOError, scrub_secrets
 from .iri_mapping import parse_resource_status, scrub_schema_skeleton
 from .mcp_server import create_mcp_server
+from .orchestrator import JobOrchestrator
 from .outpost_api import create_workbench_app
+from .packs import USQCDBenchmarkPack
 from .site import IRISiteClient, SiteRegistry, collect_site_summaries
+from .storage import StorageStagingService
 
 
 def _default_static_dir() -> Optional[Path]:
@@ -62,10 +65,44 @@ def _resolve_repo(
     return InMemoryCatalogRepository()
 
 
+def _build_orchestrator(
+    repo: CatalogRepository,
+    registry: SiteRegistry,
+) -> JobOrchestrator:
+    return JobOrchestrator(
+        repo,
+        registry,
+        StorageStagingService(),
+        [USQCDBenchmarkPack()],
+    )
+
+
+def _parse_kv_params(params_json: Optional[str], kv_tokens: Sequence[str]) -> dict[str, Any]:
+    parsed: dict[str, Any] = {}
+    if params_json:
+        loaded = json.loads(params_json)
+        if not isinstance(loaded, dict):
+            raise CFOError("--params-json must decode to a JSON object.")
+        parsed.update(loaded)
+    for token in kv_tokens:
+        if "=" not in token:
+            raise CFOError(f"Expected KEY=VALUE for --param, got {token!r}")
+        key, raw_val = token.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise CFOError(f"Empty key in --param {token!r}")
+        try:
+            parsed[key] = json.loads(raw_val)
+        except json.JSONDecodeError:
+            parsed[key] = raw_val
+    return parsed
+
+
 def _cmd_sites(
     args: argparse.Namespace,
     *,
     registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
     stdout: TextIO = sys.stdout,
 ) -> int:
     try:
@@ -78,7 +115,7 @@ def _cmd_sites(
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    summaries = collect_site_summaries(resolved_registry, include_status=True)
+    summaries = collect_site_summaries(resolved_registry, include_status=True, repo=repo)
     if args.json:
         payload = {"sites": [summary.model_dump(mode="json") for summary in summaries]}
         print(json.dumps(payload, indent=2), file=stdout)
@@ -113,7 +150,6 @@ def _cmd_doctor(
     redacted_schemas: dict[str, Any] = {}
     healthy = True
 
-    # 1. Site config & profile
     resolved_registry: Optional[SiteRegistry] = None
     profile = None
     try:
@@ -128,7 +164,6 @@ def _cmd_doctor(
         healthy = False
         checks.append({"check": "site_config", "ok": False, "detail": scrub_secrets(str(exc))})
 
-    # 2. Token env var (never print token value)
     token_secret: Optional[str] = None
     if profile is not None:
         if profile.auth_provider == "none":
@@ -163,7 +198,6 @@ def _cmd_doctor(
                     }
                 )
 
-    # 3 & 4. IRI v2 status & account reachability
     if resolved_registry is not None and profile is not None:
         client = resolved_registry.get_client(profile.site_id)
         try:
@@ -225,7 +259,6 @@ def _cmd_doctor(
                 }
             )
 
-    # 5. MongoDB ping if CFO_MONGO_URL is configured (or injected repo provided)
     mongo_url = os.getenv("CFO_MONGO_URL", "").strip()
     if repo is not None or mongo_url:
         try:
@@ -264,6 +297,118 @@ def _cmd_doctor(
         print(json.dumps({"redacted_schema": redacted_schemas}, indent=2), file=stdout)
 
     return 0 if healthy else 1
+
+
+def _cmd_plan(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    try:
+        resolved_registry = _resolve_registry(
+            offline_mock=args.offline_mock,
+            site_config=args.site_config,
+            injected_registry=registry,
+        )
+        resolved_repo = _resolve_repo(repo)
+        params = _parse_kv_params(args.params_json, args.param or [])
+        orchestrator = _build_orchestrator(resolved_repo, resolved_registry)
+        job_plan = orchestrator.plan(
+            args.pack,
+            args.site,
+            params,
+            dataset_id=args.dataset_id,
+            build_id=args.build_id,
+        )
+        op = resolved_repo.get_operation(job_plan.operation_id)
+    except (CFOError, json.JSONDecodeError) as exc:
+        print(f"Error: {scrub_secrets(str(exc))}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        payload = {
+            "plan": job_plan.model_dump(mode="json"),
+            "operation": op.model_dump(mode="json") if op is not None else None,
+        }
+        print(json.dumps(payload, indent=2), file=stdout)
+        return 0
+
+    print(
+        f"Planned {job_plan.plan_id} (operation={job_plan.operation_id}, "
+        f"site={job_plan.site_id}, pack={job_plan.pack_name}, "
+        f"idempotency_key={job_plan.idempotency_key})",
+        file=stdout,
+    )
+    return 0
+
+
+def _cmd_submit(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    if not args.confirm:
+        print("Error: Job submission requires --confirm.", file=sys.stderr)
+        return 1
+    try:
+        resolved_registry = _resolve_registry(
+            offline_mock=args.offline_mock,
+            site_config=args.site_config,
+            injected_registry=registry,
+        )
+        resolved_repo = _resolve_repo(repo)
+        orchestrator = _build_orchestrator(resolved_repo, resolved_registry)
+        op = orchestrator.submit(args.plan_id, allow_submit=True)
+    except CFOError as exc:
+        print(f"Error: {scrub_secrets(str(exc))}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps({"operation": op.model_dump(mode="json")}, indent=2), file=stdout)
+        return 0
+
+    print(
+        f"Submitted operation={op.operation_id} site={op.site_id} "
+        f"facility_job_id={op.facility_job_id} state={op.state.value}",
+        file=stdout,
+    )
+    return 0
+
+
+def _cmd_sync(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    try:
+        resolved_registry = _resolve_registry(
+            offline_mock=args.offline_mock,
+            site_config=args.site_config,
+            injected_registry=registry,
+        )
+        resolved_repo = _resolve_repo(repo)
+        orchestrator = _build_orchestrator(resolved_repo, resolved_registry)
+        op = orchestrator.sync_status(args.operation_id)
+    except CFOError as exc:
+        print(f"Error: {scrub_secrets(str(exc))}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps({"operation": op.model_dump(mode="json")}, indent=2), file=stdout)
+        return 0
+
+    print(
+        f"Synced operation={op.operation_id} site={op.site_id} "
+        f"facility_job_id={op.facility_job_id} state={op.state.value}",
+        file=stdout,
+    )
+    return 0
 
 
 def _cmd_serve(
@@ -325,6 +470,30 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
     doctor_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
 
+    plan_p = subparsers.add_parser("plan", help="Render a dry-run JobPlan and persist PLANNED state")
+    plan_p.add_argument("--pack", default="usqcd-benchmark", help="Workflow pack name")
+    plan_p.add_argument("--site", required=True, help="Target site_id")
+    plan_p.add_argument("--params-json", default=None, help="JSON object of workflow pack params")
+    plan_p.add_argument("--param", action="append", default=[], help="KEY=VALUE param override")
+    plan_p.add_argument("--dataset-id", default=None, help="Optional dataset_id")
+    plan_p.add_argument("--build-id", default=None, help="Optional build_id")
+    plan_p.add_argument("--json", action="store_true", help="Emit snake_case JSON")
+    plan_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    plan_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+
+    submit_p = subparsers.add_parser("submit", help="Approve and submit a persisted PLANNED job")
+    submit_p.add_argument("--plan-id", required=True, help="Persisted plan_id to claim and submit")
+    submit_p.add_argument("--confirm", action="store_true", help="Explicit submission confirmation")
+    submit_p.add_argument("--json", action="store_true", help="Emit snake_case JSON")
+    submit_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    submit_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+
+    sync_p = subparsers.add_parser("sync", help="Sync IRI v2 job status and ingest .cfo_spool/ events")
+    sync_p.add_argument("operation_id", help="Operation ID to synchronize")
+    sync_p.add_argument("--json", action="store_true", help="Emit snake_case JSON")
+    sync_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    sync_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+
     serve_p = subparsers.add_parser("serve", help="Run the FastAPI Workbench server")
     serve_p.add_argument("--host", default="0.0.0.0", help="Bind host")
     serve_p.add_argument("--port", type=int, default=8000, help="Bind port")
@@ -349,9 +518,15 @@ def run_cli(
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.command == "sites":
-        return _cmd_sites(args, registry=registry, stdout=stdout)
+        return _cmd_sites(args, registry=registry, repo=repo, stdout=stdout)
     if args.command == "doctor":
         return _cmd_doctor(args, registry=registry, repo=repo, stdout=stdout)
+    if args.command == "plan":
+        return _cmd_plan(args, registry=registry, repo=repo, stdout=stdout)
+    if args.command == "submit":
+        return _cmd_submit(args, registry=registry, repo=repo, stdout=stdout)
+    if args.command == "sync":
+        return _cmd_sync(args, registry=registry, repo=repo, stdout=stdout)
     if args.command == "serve":
         return _cmd_serve(args, registry=registry, repo=repo)
     if args.command == "mcp-serve":
