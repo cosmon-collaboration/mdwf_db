@@ -1,0 +1,133 @@
+# Cross-Facility Orchestrator (CFO) — Agent & Tool Index (`llms.txt`)
+
+> Open-source AI-first collaboration control plane for multi-facility HPC workflows,
+> built atop `MDWFutils` (`mdwf_db`, active CoSMoN production on NERSC Perlmutter)
+> with DOE IRI Facility API v2 orchestration, Spin Web Workbench, MCP tooling,
+> and a private-to-AmSC / ILDG 2.0 publication preview.
+
+## Scope & Simulation Boundaries (Present State vs. Planned)
+
+- **Active CoSMoN baseline:** `MDWFutils` (`mdwf_db`) manages CoSMoN Mobius DWF Ensembles,
+  Configurations, Builds, Operations, and HPSS Archive Records on NERSC Perlmutter.
+  CFO projects CoSMoN Ensembles read-only via `project_cosmon_ensembles()` without
+  altering legacy `mdwf_db` CLI workflows or v1 MongoDB collections.
+- **Implemented CFO capabilities (Slices 0-2, plus Slice 3 preview & demo contracts):**
+  - Site A (`nersc-perlmutter`): supports offline mock IRI v2 (`--offline-mock`) or
+    live read-only `https://api.iri.nersc.gov` status/allocations (`--live-nersc-readonly`
+    with `CFO_GLOBUS_TOKEN_NERSC`).
+  - Site B (`olcf-frontier-sim`): simulated via in-repo FastAPI mock IRI v2 server
+    (`MDWFutils/cfo/mock_iri.py`) using the exact `IRISiteClient` HTTP code path.
+  - `amsc-ildg-2.0-preview`: offline-verifiable redacted JSON publish preview (`StorageStagingService.export_amsc_bundle`,
+    `cfo_preview_amsc_publish`, `GET /api/v1/datasets/{dataset_id}/publish-preview`).
+- **Deferred to Slice 4 *(designed, not yet implemented)*:**
+  - Multi-TB `BulkTransferSpec` Globus/HPSS execution, legacy HMC `submit_chain`,
+    automated Grid C++ `codegen.py`, PostgreSQL CFO catalog adapter, and live Site B credentials.
+
+## Canonical Domain Vocabulary (`../../GLOSSARY.md`)
+
+- **Dataset / Ensemble:** Logical collection of correlated configurations governed by
+  a **Domain Scheme** (`lattice.qcd`) and **Workflow Pack** (`usqcd-benchmark`, `cosmon.mobius_dwf`).
+- **Location / Storage Location:** Site- and tier-qualified address (`site_id`, `tier`,
+  canonical URI, `root_relative_path`) across `SCRATCH`, `PROJECT`, `ARCHIVE`, `OBJECT`, `AMSC_PUBLIC`.
+- **Run Directory:** Ephemeral per-operation working path on facility scratch (`working_dir`),
+  recorded on an **Operation**, never as a canonical Dataset Location.
+- **Build:** Site-scoped compiled binary record with `compatibility_fingerprint` and `gpu_arch`.
+- **Operation:** Cross-facility lifecycle record (`PLANNED`, `PENDING`, `QUEUED`, `RUNNING`,
+  `COMPLETING`, `COMPLETED`, `FAILED`, `CANCELLED`, `TIMEOUT`, `UNKNOWN`) in `cfo_operations`.
+- **Spool Event:** Atomic JSON telemetry file written in `.cfo_spool/` by compute jobs and
+  replayed idempotently (`event_id`) to `POST /api/v1/ingest/events` into `cfo_events`.
+
+## Four Core Abstractions
+
+1. **Site Abstraction (`MDWFutils/cfo/site.py`, `MDWFutils/cfo/iri_mapping.py`):**
+   - `SiteClient` (Protocol), `IRISiteClient` (sync `httpx.Client` + Globus bearer auth + retry),
+     `SiteRegistry`, `SiteProfile`, `ResourceStatus`, `AllocationSnapshot`.
+   - Hides DOE IRI v2 URL shapes, HAL `_links`, token resolution from env var names, and secret scrubbing.
+2. **Job Abstraction (`MDWFutils/cfo/jobs.py`, `MDWFutils/cfo/orchestrator.py`, `MDWFutils/cfo/packs/`):**
+   - `JobOrchestrator` (`plan`, `submit`, `sync_status`), `CanonicalJobSpec`, `JobPlan`, `JobHandle`,
+     `WorkflowPack` (`USQCDBenchmarkPack`, `pack_name="usqcd-benchmark"` for `grid`, `quda`, `wit`).
+   - Compiles `CanonicalJobSpec` to DOE IRI v2 `JobSpec` with deterministic SHA-256 `Idempotency-Key`.
+3. **Storage & Staging Abstraction (`MDWFutils/cfo/storage.py`):**
+   - `StorageStagingService`, `StorageLocation`, `StagingPlan`, `StageItem`, `StorageTier`.
+   - Enforces <=4 MiB IRI staging cap, POSIX path containment, and private-to-AmSC redaction.
+4. **Metadata Catalog Abstraction (`MDWFutils/cfo/catalog.py`, `MDWFutils/backends/mongo_catalog.py`):**
+   - `CatalogRepository` (Protocol), `InMemoryCatalogRepository`, `MongoCatalogRepository`.
+   - Additive collections: `cfo_datasets`, `cfo_builds`, `cfo_operations`, `cfo_benchmarks`,
+     `cfo_log_entries`, `cfo_events`, `cfo_defaults`.
+
+## Hard Architectural Invariants
+
+1. **DOE IRI Facility API v2 Only (Never `sbatch`/`#SBATCH`):** CFO packs emit scheduler-agnostic
+   `CanonicalJobSpec` payloads compiled to `/api/v2/` payloads. Compute jobs never open DB sockets or
+   call `mdwf_db update`; they emit atomic `.cfo_spool/*.json` events ingested via HTTPS
+   `POST /api/v1/ingest/events` (`Authorization: Bearer <CFO_INGEST_TOKEN>`).
+2. **Human-in-the-Loop (HITL) Submit Guardrails:**
+   - Planning (`cfo_plan_job`, `POST /api/v1/jobs/plan`, `cfo plan`) is pure dry-run + persists `state="PLANNED"`.
+   - `cfo_submit_job` raises `SubmitGuardrailError` unless `CFO_MCP_ALLOW_SUBMIT=1`, `confirm=True`,
+     and `plan_id` matches an unclaimed `PLANNED` operation (atomic `PLANNED -> PENDING` claim).
+   - CLI `cfo submit` requires `--confirm`; REST `POST /api/v1/jobs/submit` requires `confirm: true`.
+3. **4 MiB IRI Staging Cap & Path Containment:**
+   - `StorageStagingService.MAX_IRI_STAGE_BYTES = 4 * 1024 * 1024` (4 MiB per staged `StageItem`;
+     oversized payloads raise `StagingLimitError`).
+   - `resolve_remote_path()` rejects absolute paths, `..`, backslashes, NUL bytes, or root escapes
+     with `PathTraversalError`.
+4. **Strict 5-Invariant Run-Bound Default Promotion (`OptimizationEngine.promote_defaults`):**
+   1. Operation exists and `state == COMPLETED`.
+   2. `OperationRecord.validation` exists and `passed is True`.
+   3. `validation.operation_id == operation.operation_id`.
+   4. `BenchmarkRecord` exists and `benchmark.operation_id == operation.operation_id`.
+   5. `op.plan` exists and `scope_key == f"{op.plan.pack_name}:{op.site_id}:{benchmark.code_name}"`.
+   Copies `benchmark.params_used` verbatim into versioned `cfo_defaults`; free-form parameter
+   overrides cannot be promoted directly.
+5. **Zero Leakage in AmSC Publish Preview (`amsc-ildg-2.0-preview`):**
+   - `export_amsc_bundle` strips all `/global/cfs/...`, `/pscratch/...`, `/lustre/...` paths,
+     Unix usernames, SLURM/IRI `account` IDs (e.g., `m2986`, `lgt104`), and non-public `StorageLocation`
+     entries, recording stripped fields in `redacted_fields`.
+6. **Backend Isolation & Subprocess Safety:**
+   - Concrete DB drivers (`pymongo`, `bson`, etc.) live strictly in direct children of `MDWFutils/backends/`.
+   - Never use `shell=True`, `os.system()`, or `os.popen()` under `MDWFutils/`.
+
+## Environment Variables
+
+- `CFO_MONGO_URL`: MongoDB Community URI (`InMemoryCatalogRepository` fallback when unset).
+- `CFO_SITE_CONFIG`: Path to YAML site profiles (see `config/cfo-sites.example.yaml`).
+- `CFO_GLOBUS_TOKEN_NERSC`: Globus Auth bearer token for `nersc-perlmutter` (`api.iri.nersc.gov`).
+- `CFO_INGEST_TOKEN`: Bearer secret protecting `POST /api/v1/ingest/events`.
+- `CFO_MCP_ALLOW_SUBMIT`: Must equal `"1"` to permit mutating `cfo_submit_job` MCP calls.
+- `CFO_STATIC_DIR`: Override path to built Spin Web Workbench assets (defaults to `web/dist`).
+- `CFO_LOG_TTL_DAYS`: Optional TTL retention days on `cfo_log_entries.created_at` (default `90`).
+
+## CLI Commands (`cfo` -> `MDWFutils/cfo/cli.py`)
+
+- `cfo sites [--json] [--offline-mock] [--site-config PATH]`
+- `cfo doctor --site SITE_ID [--dump-redacted-schema] [--offline-mock] [--site-config PATH]`
+- `cfo plan --site SITE_ID [--pack usqcd-benchmark] [--params-json JSON] [--param KEY=VALUE ...] [--dataset-id ID] [--build-id ID] [--json] [--offline-mock] [--site-config PATH]`
+- `cfo submit --plan-id PLAN_ID [--confirm] [--json] [--offline-mock] [--site-config PATH]`
+- `cfo sync OPERATION_ID [--json] [--offline-mock] [--site-config PATH]`
+- `cfo benchmarks [--code grid|quda|wit] [--site SITE_ID] [--limit N] [--json] [--offline-mock] [--site-config PATH]`
+- `cfo publish-preview DATASET_ID [--json]` *(Slice 3)*
+- `cfo schema-export [--out docs/ai/tool-schemas.json]` *(Slice 3)*
+- `cfo serve [--host 0.0.0.0] [--port 8000] [--offline-mock] [--site-config PATH] [--static-dir PATH]`
+- `cfo mcp-serve [--offline-mock] [--site-config PATH]` *(MCP server entrypoint over stdio)*
+
+## MCP Tools (`MDWFutils/cfo/mcp_server.py`)
+
+1. `cfo_list_sites(include_status=True)` [Read] — Site profiles, IRI v2 status, allocations.
+2. `cfo_query_catalog(workspace=None, site_id=None, include_cosmon=True)` [Read] — Datasets (including CoSMoN bridge), compatible builds, operations.
+3. `cfo_plan_job(pack_name, site_id, params, dataset_id=None, build_id=None)` [Dry-run] — Renders `CanonicalJobSpec` + `StagingPlan` and persists `PLANNED` operation.
+4. `cfo_submit_job(plan_id, confirm=False)` [Mutating, Guarded] — Submits `PLANNED` job via IRI v2 (`CFO_MCP_ALLOW_SUBMIT=1` + `confirm=True` required).
+5. `cfo_sync_operation(operation_id)` [Sync] — Polls IRI v2 status, ingests `.cfo_spool/`, auto-runs `ValidationEngine` or `LogDiagnosisEngine`.
+6. `cfo_diagnose_and_propose(operation_id, rationale="")` [Read/Plan] — Classifies stderr (`GPU_OOM`, `WALLTIME_LIMIT`, `SOLVER_NONCONVERGENCE`, `MPI_COMM_ERROR`), searches `$text` history, persists patched `PLANNED` retry.
+7. `cfo_promote_defaults(scope_key, operation_id, benchmark_id, rationale)` [Mutating] — Enforces 5 run-bound invariants and promotes `benchmark.params_used` to `cfo_defaults`.
+8. `cfo_preview_amsc_publish(dataset_id)` [Dry-run, Slice 3] — Generates redacted `amsc-ildg-2.0-preview` bundle + `redacted_fields` audit list.
+
+## Authoritative Files & Documentation Links
+
+- Machine-readable JSON schemas (MCP tools, `usqcd-benchmark` pack, `mdwf_db` CLI): `tool-schemas.json`
+- Copy-paste MCP agent playbooks (4 USQCD workflows): `usqcd-playbooks.md`
+- 5-minute LBL/NERSC reviewer walkthrough: `../cfo-demo-runbook.md`
+- Canonical domain glossary: `../../GLOSSARY.md`
+- Architecture & REST/MCP contracts: `../cfo/architecture-spec.md`
+- DOE IRI Facility API v2 dossier: `../cfo/iri-api-dossier.md`
+- Competitive positioning (vs. FireWorks, Parsl, Balsam, etc.): `../cfo/competitive-positioning.md`
+- Slice 3 specification: `../cfo/slices/slice-3-amsc-publish-and-ai-docs.md`

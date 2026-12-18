@@ -19,7 +19,11 @@ from .optimizer import OptimizationEngine, canonical_scope_key
 from .orchestrator import JobOrchestrator
 from .packs import USQCDBenchmarkPack
 from .site import SiteRegistry, collect_site_summaries
-from .storage import StorageStagingService
+from .storage import (
+    StorageStagingService,
+    collect_dataset_publish_context,
+    collect_registry_storage_roots,
+)
 
 
 def create_mcp_server(
@@ -29,7 +33,7 @@ def create_mcp_server(
     orchestrator: Optional[JobOrchestrator] = None,
     cosmon_backend: Optional[DatabaseBackend] = None,
 ) -> FastMCP:
-    """Create the CFO MCP server and register Slice 0 and Slice 1 tools."""
+    """Create the CFO MCP server and register Slice 0-3 tools."""
     server = FastMCP("cfo-workbench")
     active_orchestrator = orchestrator or JobOrchestrator(
         repo,
@@ -300,5 +304,42 @@ def create_mcp_server(
             ]
         )
         return {"defaults": promoted.model_dump(mode="json")}
+
+    @server.tool()
+    def cfo_preview_amsc_publish(dataset_id: str) -> dict[str, Any]:
+        """Generate a side-by-side private summary and redacted AmSC / ILDG 2.0 public bundle."""
+        context = collect_dataset_publish_context(
+            repo,
+            registry,
+            dataset_id,
+            cosmon_backend=cosmon_backend,
+        )
+        if context is None:
+            raise CFOError(f"Unknown dataset_id: {dataset_id!r}")
+        dataset, operations, benchmarks, builds = context
+        preview = StorageStagingService().build_amsc_publish_preview(
+            dataset,
+            operations,
+            benchmarks,
+            builds=builds,
+            storage_roots=collect_registry_storage_roots(registry),
+        )
+        repo.ingest_events(
+            [
+                EventRecord(
+                    source="mcp",
+                    event_type="tool_call",
+                    site_id=None,
+                    operation_id=None,
+                    payload={
+                        "tool": "cfo_preview_amsc_publish",
+                        "dataset_id": dataset_id,
+                        "ready_to_publish": preview["ready_to_publish"],
+                        "redacted_count": len(preview["redacted_fields"]),
+                    },
+                )
+            ]
+        )
+        return preview
 
     return server
