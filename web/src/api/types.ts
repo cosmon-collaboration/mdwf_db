@@ -375,3 +375,68 @@ export interface ListEventsParams {
   operation_id?: string;
   limit?: number;
 }
+
+export interface AmscPreflightCheck {
+  name: string;
+  passed: boolean;
+  message: string;
+}
+
+export interface AmscValidatedBenchmark {
+  benchmark_id: string;
+  code_name: string;
+  problem_size: string;
+  node_count: number;
+  gpu_count: number;
+  throughput_gflops: number;
+  time_to_solution_s: number;
+  memory_hwm_gb: number;
+  solver_iterations: number;
+  sanitized_params: Record<string, unknown>;
+  validation_id: string;
+}
+
+export interface AmscProvenanceSummary {
+  software_versions: string[];
+  build_fingerprints: string[];
+  validated_operation_ids: string[];
+}
+
+export interface AmscPublicBundle {
+  schema_standard: string;
+  dataset_id: string;
+  name: string;
+  domain_scheme: string;
+  pack_schema: string;
+  compatibility_fingerprint: string;
+  domain_metadata: Record<string, unknown>;
+  public_locations: StorageLocation[];
+  validated_benchmarks: AmscValidatedBenchmark[];
+  provenance_summary: AmscProvenanceSummary;
+  pre_flight_checks: AmscPreflightCheck[];
+  redacted_fields: string[];
+}
+
+export interface PrivateDatasetSummary {
+  dataset_id: string;
+  name: string;
+  workspace: string;
+  visibility: DatasetVisibility;
+  domain_scheme: string;
+  pack_schema: string;
+  compatibility_fingerprint: string;
+  internal_paths: string[];
+  accounts: string[];
+  usernames: string[];
+  locations: StorageLocation[];
+  domain_metadata: Record<string, unknown>;
+  operation_count: number;
+  validated_operation_count: number;
+}
+
+export interface PublishPreviewResponse {
+  private_summary: PrivateDatasetSummary;
+  public_bundle: AmscPublicBundle;
+  redacted_fields: string[];
+  ready_to_publish: boolean;
+}

@@ -1,6 +1,6 @@
 # Cross-Facility Orchestrator (CFO) Architecture Specification
 
-Status: target prototype architecture *(designed, not yet implemented in `MDWFutils/cfo/` or `web/`)*.
+Status: active prototype specification (Slices 0–3 implemented in `MDWFutils/cfo/` and `web/` across open stacked PRs #31–#34, not yet merged to `main`; Slice 4 extensions remain *(designed, not yet implemented)*).
 
 This document defines the exact interfaces, data models, storage collections, HTTP endpoints, MCP tool contracts, and Spin Web Workbench structure for CFO. Fleet agents implementing Slices 0 through 4 must match these contracts verbatim so independently built components integrate without field-name or schema drift.
 

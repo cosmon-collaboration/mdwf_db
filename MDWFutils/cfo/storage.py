@@ -6,17 +6,38 @@ import base64
 import binascii
 import hashlib
 import posixpath
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .amsc_publish import (
+    build_amsc_publish_preview as _build_amsc_publish_preview,
+    collect_dataset_publish_context,
+    collect_registry_storage_roots,
+    export_amsc_bundle as _export_amsc_bundle,
+)
 from .exceptions import CFOError, PathTraversalError, StagingLimitError
 
 if TYPE_CHECKING:
+    from .catalog import BenchmarkRecord, BuildRecord, DatasetRecord, OperationRecord
     from .site import SiteClient, SiteProfile
+
+__all__ = [
+    "MAX_IRI_STAGE_BYTES",
+    "StageItem",
+    "StagingPlan",
+    "StorageLocation",
+    "StorageStagingService",
+    "StorageTier",
+    "collect_dataset_publish_context",
+    "collect_registry_storage_roots",
+    "ensure_utc_datetime",
+    "resolve_remote_path",
+]
 
 MAX_IRI_STAGE_BYTES = 4 * 1024 * 1024
 
@@ -219,3 +240,39 @@ class StorageStagingService:
         for remote_path, raw, mode in prepared:
             staged_paths.append(client.stage_file(remote_path, raw, mode=mode))
         return staged_paths
+
+    def export_amsc_bundle(
+        self,
+        dataset: DatasetRecord,
+        operations: Sequence[OperationRecord],
+        benchmarks: Sequence[BenchmarkRecord],
+        *,
+        builds: Optional[Sequence[BuildRecord]] = None,
+        storage_roots: Optional[Sequence[str]] = None,
+    ) -> dict[str, Any]:
+        """Export a redacted AmSC / ILDG 2.0 public bundle via amsc_publish."""
+        return _export_amsc_bundle(
+            dataset,
+            operations,
+            benchmarks,
+            builds=builds,
+            storage_roots=storage_roots,
+        )
+
+    def build_amsc_publish_preview(
+        self,
+        dataset: DatasetRecord,
+        operations: Sequence[OperationRecord],
+        benchmarks: Sequence[BenchmarkRecord],
+        *,
+        builds: Optional[Sequence[BuildRecord]] = None,
+        storage_roots: Optional[Sequence[str]] = None,
+    ) -> dict[str, Any]:
+        """Return side-by-side private summary and redacted AmSC public bundle."""
+        return _build_amsc_publish_preview(
+            dataset,
+            operations,
+            benchmarks,
+            builds=builds,
+            storage_roots=storage_roots,
+        )

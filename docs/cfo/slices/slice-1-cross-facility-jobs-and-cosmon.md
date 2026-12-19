@@ -1,6 +1,6 @@
 # Slice 1: Cross-Facility Job Lifecycle, Outpost Ingest, and CoSMoN Bridge
 
-Status: ready for implementation after Slice 0 *(designed, not yet implemented)*.
+Status: implemented, Codex-audited, and offline-verified in open stacked PR #32 (not yet merged to `main`).
 
 ## Objective and Reviewer Outcome
 

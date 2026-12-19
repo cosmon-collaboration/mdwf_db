@@ -3,6 +3,7 @@ import { AIDiagnosis } from "../views/AIDiagnosis";
 import { Benchmarks } from "../views/Benchmarks";
 import { Jobs } from "../views/Jobs";
 import { Overview } from "../views/Overview";
+import { PublishPreview } from "../views/PublishPreview";
 
 export interface WorkbenchTabPlugin {
   id: string;
@@ -45,6 +46,13 @@ export const workbenchPlugins: WorkbenchTabPlugin[] = [
     subtitle: "Log diagnosis, validation & telemetry",
     badge: "MCP",
     component: AIDiagnosis,
+  },
+  {
+    id: "publish",
+    label: "Publish Preview",
+    subtitle: "Private-to-AmSC / ILDG 2.0",
+    badge: "AmSC",
+    component: PublishPreview,
   },
 ];
 

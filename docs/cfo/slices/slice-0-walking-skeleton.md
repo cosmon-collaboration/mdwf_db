@@ -1,6 +1,6 @@
 # Slice 0: Walking Skeleton and Live Facility Preflight
 
-Status: ready for implementation *(designed, not yet implemented)*.
+Status: implemented, Codex-audited, and offline-verified in open stacked PR #31 (not yet merged to `main`).
 
 ## Objective and Reviewer Outcome
 

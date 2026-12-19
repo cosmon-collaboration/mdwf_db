@@ -16,6 +16,7 @@ import type {
   PromoteDefaultsResponse,
   ProposeOptimizationRequest,
   ProposeOptimizationResponse,
+  PublishPreviewResponse,
   SitesResponse,
   SubmitJobRequest,
   SubmitJobResponse,
@@ -266,6 +267,17 @@ export function fetchEvents(
   return requestJson<EventsResponse>(path, { signal });
 }
 
+export function fetchPublishPreview(
+  datasetId: string,
+  signal?: AbortSignal,
+): Promise<PublishPreviewResponse> {
+  const encodedId = encodeURIComponent(datasetId);
+  return requestJson<PublishPreviewResponse>(
+    `/api/v1/datasets/${encodedId}/publish-preview`,
+    { signal },
+  );
+}
+
 export const apiClient = {
   fetchHealth,
   fetchSites,
@@ -279,4 +291,5 @@ export const apiClient = {
   proposeOptimization,
   promoteDefaults,
   fetchEvents,
+  fetchPublishPreview,
 };

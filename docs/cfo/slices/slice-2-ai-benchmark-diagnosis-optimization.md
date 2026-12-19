@@ -1,6 +1,6 @@
 # Slice 2: AI Benchmarking, Validation Gates, Log Diagnosis, and Optimization Studio
 
-Status: ready for implementation after Slice 1 *(designed, not yet implemented)*.
+Status: implemented, Codex-audited, and offline-verified in open stacked PR #33 (not yet merged to `main`).
 
 ## Objective and Reviewer Outcome
 

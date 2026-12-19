@@ -34,7 +34,11 @@ from .optimizer import OptimizationEngine
 from .orchestrator import JobOrchestrator
 from .packs import USQCDBenchmarkPack
 from .site import SiteRegistry, SiteSummary, collect_site_summaries
-from .storage import StorageStagingService
+from .storage import (
+    StorageStagingService,
+    collect_dataset_publish_context,
+    collect_registry_storage_roots,
+)
 
 
 class HealthResponse(BaseModel):
@@ -218,6 +222,17 @@ class EventsResponse(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     events: list[EventRecord]
+
+
+class PublishPreviewResponse(BaseModel):
+    """Side-by-side private collaboration summary and redacted AmSC/ILDG 2.0 public bundle."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    private_summary: dict[str, Any]
+    public_bundle: dict[str, Any]
+    redacted_fields: list[str]
+    ready_to_publish: bool
 
 
 def _merge_datasets(
@@ -447,6 +462,26 @@ def create_workbench_app(
         except CFOError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return PromoteDefaultsResponse(defaults=promoted).model_dump(mode="json")
+
+    @app.get("/api/v1/datasets/{dataset_id}/publish-preview", response_model=PublishPreviewResponse)
+    def get_publish_preview(dataset_id: str) -> dict[str, Any]:
+        context = collect_dataset_publish_context(
+            repo,
+            registry,
+            dataset_id,
+            cosmon_backend=cosmon_backend,
+        )
+        if context is None:
+            raise HTTPException(status_code=404, detail=f"Unknown dataset_id: {dataset_id!r}")
+        dataset, operations, benchmarks, builds = context
+        preview = StorageStagingService().build_amsc_publish_preview(
+            dataset,
+            operations,
+            benchmarks,
+            builds=builds,
+            storage_roots=collect_registry_storage_roots(registry),
+        )
+        return PublishPreviewResponse(**preview).model_dump(mode="json")
 
     @app.get("/api/v1/events", response_model=EventsResponse)
     def get_events(

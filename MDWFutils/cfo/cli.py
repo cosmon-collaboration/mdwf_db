@@ -19,7 +19,11 @@ from .orchestrator import JobOrchestrator
 from .outpost_api import create_workbench_app
 from .packs import USQCDBenchmarkPack
 from .site import IRISiteClient, SiteRegistry, collect_site_summaries
-from .storage import StorageStagingService
+from .storage import (
+    StorageStagingService,
+    collect_dataset_publish_context,
+    collect_registry_storage_roots,
+)
 
 
 def _default_static_dir() -> Optional[Path]:
@@ -493,6 +497,82 @@ def _cmd_benchmarks(
     return 0
 
 
+def _cmd_publish_preview(
+    args: argparse.Namespace,
+    *,
+    registry: Optional[SiteRegistry] = None,
+    repo: Optional[CatalogRepository] = None,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    try:
+        resolved_registry: Optional[SiteRegistry] = None
+        if (
+            registry is not None
+            or args.offline_mock
+            or args.site_config
+            or os.getenv("CFO_SITE_CONFIG", "").strip()
+        ):
+            resolved_registry = _resolve_registry(
+                offline_mock=args.offline_mock,
+                site_config=args.site_config,
+                injected_registry=registry,
+            )
+        resolved_repo = _resolve_repo(repo)
+        context = collect_dataset_publish_context(
+            resolved_repo,
+            resolved_registry,
+            args.dataset_id,
+        )
+        if context is None:
+            print(f"Error: Unknown dataset_id: {args.dataset_id!r}", file=sys.stderr)
+            return 1
+        dataset, operations, benchmarks, builds = context
+        preview = StorageStagingService().build_amsc_publish_preview(
+            dataset,
+            operations,
+            benchmarks,
+            builds=builds,
+            storage_roots=collect_registry_storage_roots(resolved_registry),
+        )
+    except CFOError as exc:
+        print(f"Error: {scrub_secrets(str(exc))}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(preview, indent=2), file=stdout)
+        return 0
+
+    print(
+        f"AmSC Publish Preview: dataset={args.dataset_id} ready_to_publish={preview['ready_to_publish']}",
+        file=stdout,
+    )
+    for check in preview["public_bundle"]["pre_flight_checks"]:
+        mark = "PASS" if check["passed"] else "FAIL"
+        print(f"  [{mark}] {check['name']}: {check['message']}", file=stdout)
+    print(f"  Redacted fields ({len(preview['redacted_fields'])}):", file=stdout)
+    for field_path in preview["redacted_fields"]:
+        print(f"    - {field_path}", file=stdout)
+    return 0
+
+
+def _cmd_schema_export(
+    args: argparse.Namespace,
+    *,
+    stdout: TextIO = sys.stdout,
+) -> int:
+    from .schema_export import render_schema_bundle_json
+
+    rendered = render_schema_bundle_json()
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+        print(f"Wrote schema bundle to {out_path}", file=stdout)
+    else:
+        stdout.write(rendered)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cfo",
@@ -558,6 +638,25 @@ def build_parser() -> argparse.ArgumentParser:
     bench_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
     bench_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
 
+    pub_p = subparsers.add_parser(
+        "publish-preview",
+        help="Preview private collaboration record vs. redacted AmSC / ILDG 2.0 public bundle",
+    )
+    pub_p.add_argument("dataset_id", help="Dataset ID to preview for public release")
+    pub_p.add_argument("--json", action="store_true", help="Emit snake_case JSON")
+    pub_p.add_argument("--offline-mock", action="store_true", help="Use in-process mock IRI v2 sites")
+    pub_p.add_argument("--site-config", default=None, help="Path to sites YAML file")
+
+    schema_p = subparsers.add_parser(
+        "schema-export",
+        help="Export deterministic MCP, WorkflowPack, and mdwf_db CLI schemas as JSON",
+    )
+    schema_p.add_argument(
+        "--out",
+        default=None,
+        help="Output JSON file path (defaults to stdout if omitted)",
+    )
+
     return parser
 
 
@@ -586,6 +685,10 @@ def run_cli(
         return _cmd_mcp_serve(args, registry=registry, repo=repo)
     if args.command == "benchmarks":
         return _cmd_benchmarks(args, registry=registry, repo=repo, stdout=stdout)
+    if args.command == "publish-preview":
+        return _cmd_publish_preview(args, registry=registry, repo=repo, stdout=stdout)
+    if args.command == "schema-export":
+        return _cmd_schema_export(args, stdout=stdout)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

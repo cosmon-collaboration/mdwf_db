@@ -1,0 +1,73 @@
+# Spin-parity local Compose stack for the single seeded 4-act CFO Workbench demo.
+# Usage:
+#   docker compose -f deploy/docker-compose.cfo-demo.yml up --build
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - cfo_demo_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  frontier-mock-iri:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.workbench
+    restart: unless-stopped
+    command:
+      - python
+      - -c
+      - "import uvicorn; from MDWFutils.cfo.mock_iri import create_mock_iri_app; uvicorn.run(create_mock_iri_app('olcf-frontier-sim', 'frontier', require_auth=False), host='0.0.0.0', port=8101)"
+    expose:
+      - "8101"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8101/api/v2/status/resources', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  workbench:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.workbench
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      frontier-mock-iri:
+        condition: service_healthy
+    environment:
+      CFO_MONGO_URL: mongodb://mongo:27017/cfo_demo
+      CFO_DEMO_FRONTIER_IRI_URL: http://frontier-mock-iri:8101
+      CFO_STATIC_DIR: /app/web/dist
+      CFO_GLOBUS_TOKEN_NERSC: ${CFO_GLOBUS_TOKEN_NERSC:-}
+    volumes:
+      - ../scripts:/app/scripts:ro
+    ports:
+      - "8000:8000"
+    command:
+      - python
+      - /app/scripts/demo_cfo_cross_facility.py
+      - --mongo-url
+      - mongodb://mongo:27017/cfo_demo
+      - --frontier-iri-url
+      - http://frontier-mock-iri:8101
+      - --serve
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+
+volumes:
+  cfo_demo_mongo_data:

@@ -1,6 +1,6 @@
 # DOE IRI Facility API v2 Technical Dossier
 
-Status: authoritative integration contract *(designed, not yet implemented in `MDWFutils/cfo/`)*.
+Status: authoritative integration contract (implemented in `MDWFutils/cfo/site.py`, `MDWFutils/cfo/iri_mapping.py`, and `MDWFutils/cfo/mock_iri.py` across open stacked PRs #31–#34, not yet merged to `main`; live `--live-nersc-readonly` validation awaits NERSC credentials).
 
 All CFO facility interaction targets the **DOE Integrated Research Infrastructure (IRI) Facility API v2** (informally referred to as "RI API" in project notes). CFO does not design against the NERSC Superfacility API, direct SSH/`sbatch` scheduler CLIs, or legacy IRI v1 fallback routes.
 
