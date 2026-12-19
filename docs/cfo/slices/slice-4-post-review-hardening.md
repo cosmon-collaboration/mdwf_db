@@ -1,6 +1,6 @@
 # Slice 4: Post-Review Hardening and LDRD Intent Package
 
-Status: deferred past early-January review, targeting the 2027-02-01 LDRD intent deadline *(designed, not yet implemented)*.
+Status: held pending Wyatt's early-January prototype review, targeting the 2027-02-01 LDRD intent deadline *(designed, not yet implemented)*.
 
 ## Objective
 

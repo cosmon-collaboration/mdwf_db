@@ -1,6 +1,6 @@
 # Cross-Facility Orchestrator (CFO) Specification Suite
 
-Status: active design baseline *(designed, not yet implemented in `MDWFutils/cfo/` or `web/`)*.
+Status: Slices 0–3 implemented, Codex-audited, and verified in open stacked PRs #30–#34 (not yet merged to `main`); Slice 4 held *(designed, not yet implemented)*.
 
 This directory is the single source of truth for building the **Cross-Facility Orchestrator (CFO)** prototype on top of `MDWFutils`. It is structured into **vertical slices** so that every merged slice integrates DOE IRI Facility API v2, the metadata catalog, the FastAPI Workbench API, the Spin-deployable Web Workbench GUI (verified from its real built `web/dist` bundle), the Model Context Protocol (MCP) server, and offline unit tests end-to-end.
 
@@ -13,6 +13,7 @@ This directory is the single source of truth for building the **Cross-Facility O
 | [DOE IRI Facility API Dossier](iri-api-dossier.md) | IRI v2 endpoints, Globus Auth scopes, `Idempotency-Key` rules, IRI gaps filled by CFO, `cfo doctor`, and `mock_iri.py` contract | Before touching `site.py`, `iri_mapping.py`, or `mock_iri.py` |
 | [Competitive Positioning](competitive-positioning.md) | Comparison against FireWorks, Parsl, Globus Compute, AiiDA, Balsam, and METAQ, plus LBL/NERSC LDRD differentiators and Pengfei review prompts | When writing docs, demo copy, or review materials |
 | [ADR 0004](../adr/0004-doe-iri-facility-api.md) | Architectural decision adopting DOE IRI Facility API v2, HTTPS ingestion APIs, and NERSC MongoDB Community + Spin without vendor lock-in | Before altering storage or facility seams |
+| [Integration Evidence Report](cfo-integration-evidence-report.md) | Final freeze-time PR chain, exact verification counts, Spin Compose build & 4-act rehearsal timings, audit verdicts, and remaining gaps | Before merging PRs #30–#34 or presenting the demo |
 
 ## External Context Anchors (No Calendar Estimates)
 
@@ -52,13 +53,13 @@ Slice 4: Pengfei Ops Feedback + Agentic C++ Codegen CLI + CoSMoN HMC IRI Chainin
 
 ## Vertical-Slice Work Orders
 
-| Slice | Work Order | End-to-End Reviewer Capability Delivered | Ordering Rule |
-| :--- | :--- | :--- | :--- |
-| **Slice 0** | [Slice 0: Walking Skeleton](slices/slice-0-walking-skeleton.md) | Browser Overview (verified from built `web/dist`) showing Perlmutter + Frontier status and allocations; MCP `cfo_list_sites`; `cfo doctor`; Spin Dockerfile | Complete first; locks shared `snake_case` OpenAPI and offline mock contracts |
-| **Slice 1** | [Slice 1: Cross-Facility Jobs & CoSMoN](slices/slice-1-cross-facility-jobs-and-cosmon.md) | Plan -> cross-process Web/MCP Approve -> IRI v2 Stage & Submit -> `.cfo_spool/` HTTPS Ingest -> live Jobs console + CoSMoN read bridge | Starts after Slice 0; Backend vs. UI subtasks run in parallel on disjoint files |
-| **Slice 2** | [Slice 2: AI Benchmark, Diagnosis & Optimization](slices/slice-2-ai-benchmark-diagnosis-optimization.md) | Interactive Recharts Perlmutter vs. Frontier benchmarks; 4-class USQCD log diagnosis (`$text`); validation scorecard; run-bound default promotion | Starts after Slice 1; Engines vs. Views 3-4 subtasks run in parallel on disjoint files |
-| **Slice 3** | [Slice 3: AmSC Publish, AI Docs & Demo Stack](slices/slice-3-amsc-publish-and-ai-docs.md) | Side-by-side Private vs. Redacted AmSC/ILDG 2.0 modal; CI-verified `docs/ai/`; single seeded 4-act demo app + Spin Compose stack | Starts strictly after Slice 2 (avoids shared-file collisions on `outpost_api.py`, `mcp_server.py`, `cli.py`, `web/src/api/*`, `web/src/plugins/index.ts`) |
-| **Slice 4** | [Slice 4: Post-Review Hardening](slices/slice-4-post-review-hardening.md) | Pengfei MongoDB/IRI ops tuning, Grid C++ codegen CLI, legacy HMC IRI chaining (`submit_chain`), bulk transfer manifests, live Perlmutter IRI compute benchmark | Post-early-January review, ahead of 2027-02-01 LDRD intent |
+| Slice | Work Order | Status | End-to-End Reviewer Capability Delivered | Ordering Rule |
+| :--- | :--- | :--- | :--- | :--- |
+| **Slice 0** | [Slice 0: Walking Skeleton](slices/slice-0-walking-skeleton.md) | Implemented & verified (PR #31, unmerged) | Browser Overview (verified from built `web/dist`) showing Perlmutter + Frontier status and allocations; MCP `cfo_list_sites`; `cfo doctor`; Spin Dockerfile | Complete first; locks shared `snake_case` OpenAPI and offline mock contracts |
+| **Slice 1** | [Slice 1: Cross-Facility Jobs & CoSMoN](slices/slice-1-cross-facility-jobs-and-cosmon.md) | Implemented & verified (PR #32, unmerged) | Plan -> cross-process Web/MCP Approve -> IRI v2 Stage & Submit -> `.cfo_spool/` HTTPS Ingest -> live Jobs console + CoSMoN read bridge | Starts after Slice 0; Backend vs. UI subtasks run in parallel on disjoint files |
+| **Slice 2** | [Slice 2: AI Benchmark, Diagnosis & Optimization](slices/slice-2-ai-benchmark-diagnosis-optimization.md) | Implemented & verified (PR #33, unmerged) | Interactive Recharts Perlmutter vs. Frontier benchmarks; 4-class USQCD log diagnosis (`$text`); validation scorecard; run-bound default promotion | Starts after Slice 1; Engines vs. Views 3-4 subtasks run in parallel on disjoint files |
+| **Slice 3** | [Slice 3: AmSC Publish, AI Docs & Demo Stack](slices/slice-3-amsc-publish-and-ai-docs.md) | Implemented & verified (PR #34, unmerged) | Side-by-side Private vs. Redacted AmSC/ILDG 2.0 modal; CI-verified `docs/ai/`; single seeded 4-act demo app + Spin Compose stack | Starts strictly after Slice 2 (avoids shared-file collisions on `outpost_api.py`, `mcp_server.py`, `cli.py`, `web/src/api/*`, `web/src/plugins/index.ts`) |
+| **Slice 4** | [Slice 4: Post-Review Hardening](slices/slice-4-post-review-hardening.md) | Held *(designed, not yet implemented)* | Pengfei MongoDB/IRI ops tuning, Grid C++ codegen CLI, legacy HMC IRI chaining (`submit_chain`), bulk transfer manifests, live Perlmutter IRI compute benchmark | Post-early-January review, ahead of 2027-02-01 LDRD intent |
 
 ## Explicit Cut List (Deferred Past Early-January Review)
 

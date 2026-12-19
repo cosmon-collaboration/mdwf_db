@@ -1,6 +1,6 @@
 # Slice 3: Private-to-AmSC Publish Preview, AI-Friendly Docs, and Single Seeded 4-Act Demo App
 
-Status: ready for implementation strictly after Slice 2 *(designed, not yet implemented)*.
+Status: implemented, Codex-audited, and verified (offline and Spin-parity Docker Compose) in open stacked PR #34 (not yet merged to `main`).
 
 ## Objective and Reviewer Outcome
 
