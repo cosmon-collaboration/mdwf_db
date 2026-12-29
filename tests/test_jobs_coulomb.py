@@ -20,7 +20,7 @@ from tests.conftest import FakeBackend, make_ensemble
 
 EXPECTED_GLU_COUL_IN = """\
 MODE = GAUGE_FIXING
-HEADER = NERSC
+HEADER = CERN
     DIM_0 = 16
     DIM_1 = 16
     DIM_2 = 16
@@ -126,6 +126,51 @@ def test_coulomb_builder_direct_call_and_custom_prefix(tmp_path):
     assert ctx["gf_tune"] == "0.09"
     assert ctx["accuracy"] == "14"
     assert ctx["max_iters"] == "650"
+
+
+def test_coulomb_config_dir_default_and_override(tmp_path):
+    backend, ens_dir = _andre_backend(tmp_path)
+
+    # Default input config directory is <run_dir>/cnfg_STOUT8
+    ctx = CoulombContextBuilder().build(
+        backend, 1, job_params={"config_start": 100, "config_end": 120}
+    )
+    assert ctx["config_dir"] == str(ens_dir / "cnfg_STOUT8")
+
+    # Relative override resolves against the run directory
+    ctx = CoulombContextBuilder().build(
+        backend,
+        1,
+        job_params={"config_start": 100, "config_end": 120, "config_dir": "cnfg"},
+    )
+    assert ctx["config_dir"] == str(ens_dir / "cnfg")
+
+    # Absolute override is used as-is
+    ctx = CoulombContextBuilder().build(
+        backend,
+        1,
+        job_params={
+            "config_start": 100,
+            "config_end": 120,
+            "config_dir": str(tmp_path / "elsewhere"),
+        },
+    )
+    assert ctx["config_dir"] == str(tmp_path / "elsewhere")
+
+
+def test_coulomb_script_renders_overridden_config_dir(tmp_path):
+    backend, ens_dir = _andre_backend(tmp_path)
+    cmd = CoulombCommand(backend=backend)
+    rc = cmd.execute(
+        _make_args(
+            job_params="config_start=148 config_end=148 config_dir=cnfg_STOUT3"
+        )
+    )
+    assert rc == 0
+    script = (ens_dir / "cnfg_coul" / "slurm" / "coulomb_148_148.sh").read_text(
+        encoding="utf-8"
+    )
+    assert f'in_cfg="{ens_dir / "cnfg_STOUT3"}/' in script
 
 
 def test_coulomb_defaults_update_and_dry_run(tmp_path):
