@@ -20,7 +20,7 @@ DEFAULT_OGEOM = "1,1,1,4"
 DEFAULT_GLU_EXEC = (
     "/global/cfs/cdirs/m2986/cosmon/mdwf/software/install/GLU_ICC/bin/GLU"
 )
-DEFAULT_CONFIG_PREFIX = "ckpoint_EODWF_lat."
+DEFAULT_CONFIG_PREFIX = "ckn"
 
 
 @dataclass

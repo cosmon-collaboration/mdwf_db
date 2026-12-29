@@ -1,4 +1,4 @@
-tests/test_jobs_coulomb.py"""Tests for GLU Coulomb gauge-fixing generation and smear.j2 loop/exit fixes."""
+"""Tests for GLU Coulomb gauge-fixing generation and smear.j2 loop/exit fixes."""
 
 import argparse
 import os
