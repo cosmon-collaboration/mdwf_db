@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict
 
 from MDWFutils.exceptions import ValidationError
@@ -22,6 +23,7 @@ DEFAULT_ACCURACY = "14"
 DEFAULT_MAX_ITERS = "650"
 DEFAULT_OUTPUT_PREFIX = "coul"
 DEFAULT_NSIM = 8
+DEFAULT_CONFIG_DIR = "cnfg_STOUT8"
 
 
 class CoulombContextBuilder(ContextBuilder):
@@ -38,6 +40,7 @@ class CoulombContextBuilder(ContextBuilder):
         ContextParam("run_dir", str, storable=False, help="Working directory (defaults to ensemble directory)"),
         ContextParam("conda_env", str, default=DEFAULT_CONDA_ENV, help="Conda environment path"),
         ContextParam("config_prefix", str, default=DEFAULT_CONFIG_PREFIX, help="Configuration file prefix"),
+        ContextParam("config_dir", str, default=DEFAULT_CONFIG_DIR, help="Input configuration directory (relative to run dir unless absolute)"),
         ContextParam("output_prefix", str, default=DEFAULT_OUTPUT_PREFIX, help="Output file prefix"),
         ContextParam("glu_path", str, default=DEFAULT_GLU_EXEC, help="GLU executable path"),
         ContextParam("nsim", int, default=DEFAULT_NSIM, help="Number of simultaneous configurations"),
@@ -45,6 +48,7 @@ class CoulombContextBuilder(ContextBuilder):
 
     input_params_schema = [
         ContextParam("MODE", str, default=DEFAULT_MODE, help="GLU operation mode"),
+        ContextParam("HEADER", str, default="CERN", help="Header type (overrides GLU default for gauge fixing)"),
         ContextParam("GFTYPE", str, default=DEFAULT_GFTYPE, help="Gauge fixing type"),
         ContextParam("GF_TUNE", str, default=DEFAULT_GF_TUNE, help="Gauge fixing tune parameter"),
         ContextParam("ACCURACY", str, default=DEFAULT_ACCURACY, help="Gauge fixing accuracy"),
@@ -92,12 +96,19 @@ class CoulombContextBuilder(ContextBuilder):
         prefix_for_files = str(job_params.get("output_prefix") or DEFAULT_OUTPUT_PREFIX)
         glu_input_path = coul_dir / "glu_coul.in"
 
+        config_dir_param = str(job_params.get("config_dir") or DEFAULT_CONFIG_DIR)
+        config_dir_path = Path(config_dir_param)
+        if config_dir_path.is_absolute():
+            input_config_dir = config_dir_path
+        else:
+            input_config_dir = work_root / config_dir_param
+
         return {
             "log_dir": str(log_dir),
             "separate_error_log": True,
             "signal": "B:TERM@60",
             "coul_dir": str(coul_dir),
-            "config_dir": str(work_root / "cnfg"),
+            "config_dir": str(input_config_dir),
             "prefix_for_files": prefix_for_files,
             "glu_input_path": str(glu_input_path),
             "glu_exec_path": job_params.get("glu_path") or DEFAULT_GLU_EXEC,
