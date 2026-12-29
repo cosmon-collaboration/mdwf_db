@@ -76,6 +76,7 @@ class BaseCommand:
     def __init__(self, backend=None):
         self._backend_override = backend
         self.help_gen = HelpGenerator()
+        self._written_paths: set[Path] = set()
 
     @property
     def job_type(self) -> Optional[str]:
@@ -135,6 +136,8 @@ class BaseCommand:
     # ------------------------------------------------------------------
     # Execution workflow
     def execute(self, args):
+        self._written_paths = set()
+
         # Handle --params flag early (doesn't require ensemble or DB)
         if getattr(args, "params", False):
             return self._print_params()
@@ -306,6 +309,7 @@ class BaseCommand:
                     args.output_file,
                     suffix=input_suffix,
                     context=input_context,
+                    force=getattr(args, "force", False),
                 )
 
                 input_names = {
@@ -331,6 +335,7 @@ class BaseCommand:
                     suffix=".sh",
                     context=job_context,
                     executable=True,
+                    force=getattr(args, "force", False),
                 )
                 print(f"Wrote SLURM script to {script_path}")
 
@@ -658,6 +663,7 @@ class BaseCommand:
         suffix: str,
         context: dict = None,
         executable: bool = False,
+        force: bool = False,
     ):
         if output_file:
             path = Path(output_file)
@@ -677,8 +683,37 @@ class BaseCommand:
             )
             path = target_dir / filename
 
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
-        if executable:
-            path.chmod(0o755)
+        resolved = path.resolve()
+        if path.exists() and not force and resolved not in self._written_paths:
+            raise MDWFError(
+                f"Refusing to overwrite existing file: {path}. "
+                "The generated file already exists; check existing runs with "
+                "'mdwf_db status' or use -o/--output-file for a different path. "
+                "Re-run with --force to overwrite it."
+            )
+
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            if executable:
+                path.chmod(0o755)
+        except PermissionError as exc:
+            if path.exists():
+                raise MDWFError(
+                    f"Cannot overwrite {path}: permission denied. "
+                    "The existing file is probably owned by another user or is "
+                    "read-only. Check existing runs with 'mdwf_db status', use "
+                    "-o/--output-file for a different path, or ask the owner to "
+                    "run perm_fix."
+                ) from exc
+            raise MDWFError(
+                f"Cannot write {path}: permission denied. "
+                "The parent directory is not writable by the current user. "
+                "Use -o/--output-file for a different path or ask the owner to "
+                "run perm_fix."
+            ) from exc
+        except OSError as exc:
+            raise MDWFError(f"Cannot write {path}: {exc.strerror or exc}") from exc
+
+        self._written_paths.add(resolved)
         return path
