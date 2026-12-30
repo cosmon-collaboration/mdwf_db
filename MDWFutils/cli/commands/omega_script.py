@@ -25,10 +25,16 @@ NOTES:
   Pass multi-value WIT parameters comma-separated (pos, mom, twist, QuarkSmear);
   they are rendered space-separated in DWF_omega.in.
   AMA.NT defaults to ensemble T when omitted.
+  batch_mode=per_config (default) generates a script that loops over each
+  configuration, skips configs whose DATA/Omega_couln<CFG>.bin output already
+  exists, and rewrites the input per config with first=last=CFG and a
+  deterministic Propagator seed derived from the ensemble ID and config number.
+  batch_mode=single renders one input file covering the full range (legacy).
 
 EXAMPLES:
   mdwf_db omega-script -e 5 -i "Configurations.first=148 Configurations.last=148"
   mdwf_db omega -e . -i "Configurations.first=148 Configurations.last=200 Propagator_0.QuarkSmear=25,1,0"
+  mdwf_db omega -e . -i "Configurations.first=148 Configurations.last=200" -j "batch_mode=single"
   mdwf_db omega-script -e 5 -i "AMA.SLOPPY_PREC=1E-6" -j "omp_num_threads=16" --update
   mdwf_db omega-script -e 5 --dry-run
   mdwf_db omega-script --params"""

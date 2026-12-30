@@ -39,7 +39,39 @@ echo "MPICH_OFI_NIC_MAPPING=${MPICH_OFI_NIC_MAPPING}"
 
 EXEC="{{ wit_exec_path }}"
 BIND="{{ bind_script }}"
+
+{% if batch_mode == "per_config" %}
+# Per-configuration batch loop: skip configs whose output already exists,
+# rewrite the input file for each config, and derive a deterministic seed
+# from the ensemble ID and configuration number.
+# Seed formula (must match omega_propagator_seed in MDWFutils/jobs/omega.py):
+#   seed = ({{ ensemble_id }} * {{ seed_ens_multiplier }} + CFG * {{ seed_cfg_multiplier }}) % {{ seed_modulus }} + 1
+run_config() {
+    local CFG=$1
+    local OUT="DATA/Omega_couln${CFG}.bin"
+
+    if [[ -f "$OUT" ]]; then
+        echo "Skipping config ${CFG}: ${OUT} already exists"
+        return 0
+    fi
+
+    local SEED=$(( ({{ ensemble_id }} * {{ seed_ens_multiplier }} + CFG * {{ seed_cfg_multiplier }}) % {{ seed_modulus }} + 1 ))
+    local CFG_INPUT="{{ input_dir }}/DWF_omega_${CFG}.in"
+
+    sed -e "s/{{ cfg_placeholder }}/${CFG}/g" \
+        -e "s/{{ seed_placeholder }}/${SEED}/g" \
+        {{ wit_input_path }} > "${CFG_INPUT}"
+
+    echo "=== Running config ${CFG} (seed ${SEED}) ==="
+    srun -n {{ ranks }} $BIND $EXEC -i "${CFG_INPUT}" -ogeom {{ ogeom }} -lgeom {{ lgeom }}
+}
+
+for ((CFG={{ config_start }}; CFG<={{ config_end }}; CFG+={{ config_inc }})); do
+    run_config "$CFG"
+done
+{% else %}
 echo "Running omega range {{ config_start }}-{{ config_end }} step {{ config_inc }}"
 srun -n {{ ranks }} $BIND $EXEC -i {{ wit_input_path }} -ogeom {{ ogeom }} -lgeom {{ lgeom }}
+{% endif %}
 
 echo "All done in $SECONDS seconds"

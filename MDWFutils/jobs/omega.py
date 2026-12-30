@@ -31,6 +31,26 @@ DEFAULT_OMP_NUM_THREADS = 16
 DEFAULT_OMEGA_AMA_SLOPPY_PREC = "1E-6"
 _VECTOR_KEYS = frozenset({"pos", "mom", "twist", "QuarkSmear"})
 
+# Placeholders substituted per-configuration by the generated batch script.
+CFG_PLACEHOLDER = "@CFG@"
+SEED_PLACEHOLDER = "@SEED@"
+
+# Deterministic per-config Propagator seed:
+#   seed = (ensemble_id * SEED_ENS_MULTIPLIER + cfg * SEED_CFG_MULTIPLIER) % SEED_MODULUS + 1
+# The generated batch script reproduces this exact formula in bash arithmetic.
+SEED_ENS_MULTIPLIER = 1000003
+SEED_CFG_MULTIPLIER = 7919
+SEED_MODULUS = 2147483646
+
+
+def omega_propagator_seed(ensemble_id: int, config_number: int) -> int:
+    """Reproducible Propagator RNG seed derived from ensemble ID and config number."""
+    combined = (
+        int(ensemble_id) * SEED_ENS_MULTIPLIER
+        + int(config_number) * SEED_CFG_MULTIPLIER
+    ) % SEED_MODULUS
+    return combined + 1
+
 
 def _propagator_schema(index: int, quark_label: str) -> List[ContextParam]:
     prefix = f"Propagator_{index}"
@@ -232,13 +252,29 @@ class OmegaInputContextBuilder(ContextBuilder):
         if step < 1:
             raise ValidationError("Configurations.step must be >= 1")
 
+        batch_mode = str(job_params.get("batch_mode") or "per_config")
+
         params = _build_omega_parameters(physics, input_params)
+
+        if batch_mode == "per_config":
+            # The batch script rewrites these per configuration: first/last are
+            # set to the loop variable and every Propagator Seed gets a
+            # deterministic value derived from ensemble ID and config number.
+            params["Configurations"]["first"] = CFG_PLACEHOLDER
+            params["Configurations"]["last"] = CFG_PLACEHOLDER
+            for section_name in params:
+                if section_name.startswith("Propagator "):
+                    params[section_name]["Seed"] = SEED_PLACEHOLDER
+
         sections = _ordered_dict_to_sections(params)
         ensemble_dir = Path(ensemble["directory"]).resolve()
+        input_dir = ensemble_dir / "omega" / "input"
+        input_dir.mkdir(parents=True, exist_ok=True)
+        input_prefix = f"DWF_omega_{first}_{last}_{step}"
         return {
             "sections": sections,
-            "_output_dir": str(ensemble_dir),
-            "_output_prefix": "DWF_omega",
+            "_output_dir": str(input_dir),
+            "_output_prefix": input_prefix,
         }
 
 
@@ -251,6 +287,18 @@ class OmegaContextBuilder(WitGPUContextBuilder):
         *common_wit_gpu_params(),
         ContextParam("wit_exec_path", str, default=DEFAULT_WIT_EXEC, help="WIT Strange_Baryons executable path"),
         ContextParam("omp_num_threads", int, default=DEFAULT_OMP_NUM_THREADS, help="OpenMP threads per MPI rank"),
+        ContextParam(
+            "batch_mode",
+            str,
+            default="per_config",
+            choices=["per_config", "single"],
+            help=(
+                "Batch style: per_config loops over configurations, skips ones whose "
+                "DATA/Omega_couln<CFG>.bin output already exists, and rewrites the input "
+                "file per config with a deterministic seed; single renders one input file "
+                "covering the full range (legacy behavior)"
+            ),
+        ),
     ]
 
     input_params_schema = [
@@ -279,6 +327,7 @@ class OmegaContextBuilder(WitGPUContextBuilder):
         config_end = int(input_params["Configurations.last"])
         config_inc = int(input_params.get("Configurations.step", 4))
         omp_num_threads = int(job_params.get("omp_num_threads", DEFAULT_OMP_NUM_THREADS))
+        batch_mode = str(job_params.get("batch_mode") or "per_config")
 
         if config_end < config_start:
             raise ValidationError("Configurations.last must be >= Configurations.first")
@@ -293,7 +342,10 @@ class OmegaContextBuilder(WitGPUContextBuilder):
         workdir, log_dir = self._setup_wit_workdir(ensemble, job_params, "omega")
         _L, _T, ogeom, lgeom = self._parse_geometry(physics, job_params)
 
-        wit_input_path = workdir / "DWF_omega.in"
+        input_dir = workdir / "input"
+        input_dir.mkdir(parents=True, exist_ok=True)
+        input_prefix = f"DWF_omega_{config_start}_{config_end}_{config_inc}"
+        wit_input_path = input_dir / f"{input_prefix}.in"
 
         return {
             "log_dir": str(log_dir),
@@ -313,10 +365,17 @@ class OmegaContextBuilder(WitGPUContextBuilder):
             "config_start": config_start,
             "config_end": config_end,
             "config_inc": config_inc,
+            "batch_mode": batch_mode,
+            "input_dir": str(input_dir),
+            "cfg_placeholder": CFG_PLACEHOLDER,
+            "seed_placeholder": SEED_PLACEHOLDER,
+            "seed_ens_multiplier": SEED_ENS_MULTIPLIER,
+            "seed_cfg_multiplier": SEED_CFG_MULTIPLIER,
+            "seed_modulus": SEED_MODULUS,
             "_output_dir": str(workdir / "slurm"),
             "_output_prefix": f"omega_{config_start}_{config_end}",
-            "_input_output_dir": str(workdir),
-            "_input_output_prefix": "DWF_omega",
+            "_input_output_dir": str(input_dir),
+            "_input_output_prefix": input_prefix,
         }
 
 
