@@ -15,8 +15,8 @@ from MDWFutils.jobs.omega import (
     DEFAULT_WIT_EXEC,
     OmegaContextBuilder,
     OmegaInputContextBuilder,
-    omega_propagator_seed,
 )
+from MDWFutils.jobs.utils import config_seed
 from MDWFutils.jobs.registry import (
     get_input_builder,
     get_input_schema,
@@ -308,11 +308,11 @@ def test_omega_single_batch_mode_renders_legacy_input_and_script(tmp_path):
 
 
 def test_omega_propagator_seed_is_deterministic_and_config_dependent():
-    assert omega_propagator_seed(1, 148) == omega_propagator_seed(1, 148)
-    assert omega_propagator_seed(1, 148) != omega_propagator_seed(1, 152)
-    assert omega_propagator_seed(1, 148) != omega_propagator_seed(2, 148)
-    assert 1 <= omega_propagator_seed(1, 148) <= 2147483647
-    assert 1 <= omega_propagator_seed(999, 9999) <= 2147483647
+    assert config_seed(1, 148) == config_seed(1, 148)
+    assert config_seed(1, 148) != config_seed(1, 152)
+    assert config_seed(1, 148) != config_seed(2, 148)
+    assert 1 <= config_seed(1, 148) <= 2147483647
+    assert 1 <= config_seed(999, 9999) <= 2147483647
 
 
 def test_omega_per_config_input_uses_placeholders(tmp_path):

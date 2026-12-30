@@ -9,6 +9,23 @@ from MDWFutils.backends import get_backend
 from MDWFutils.backends.base import DatabaseBackend
 from MDWFutils.exceptions import ValidationError
 
+# Deterministic per-configuration RNG seed shared by job types (omega, meson2pt, ...):
+#   seed = (ensemble_id * SEED_ENS_MULTIPLIER + cfg * SEED_CFG_MULTIPLIER) % SEED_MODULUS + 1
+# The result always fits in a signed 32-bit integer ([1, 2^31 - 2]).
+# Batch scripts reproduce this exact formula in bash arithmetic.
+SEED_ENS_MULTIPLIER = 1000003
+SEED_CFG_MULTIPLIER = 7919
+SEED_MODULUS = 2147483646
+
+
+def config_seed(ensemble_id: int, config_number: int) -> int:
+    """Reproducible RNG seed derived from ensemble ID and configuration number."""
+    combined = (
+        int(ensemble_id) * SEED_ENS_MULTIPLIER
+        + int(config_number) * SEED_CFG_MULTIPLIER
+    ) % SEED_MODULUS
+    return combined + 1
+
 
 _BACKEND_CACHE: dict[str, DatabaseBackend] = {}
 _CLEANUP_REGISTERED = False

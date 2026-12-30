@@ -44,7 +44,7 @@ BIND="{{ bind_script }}"
 # Per-configuration batch loop: skip configs whose output already exists,
 # rewrite the input file for each config, and derive a deterministic seed
 # from the ensemble ID and configuration number.
-# Seed formula (must match omega_propagator_seed in MDWFutils/jobs/omega.py):
+# Seed formula (must match config_seed in MDWFutils/jobs/utils.py):
 #   seed = ({{ ensemble_id }} * {{ seed_ens_multiplier }} + CFG * {{ seed_cfg_multiplier }}) % {{ seed_modulus }} + 1
 run_config() {
     local CFG=$1

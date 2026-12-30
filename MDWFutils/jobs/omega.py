@@ -16,7 +16,14 @@ from .schema import (
     WitGPUContextBuilder,
     common_wit_gpu_params,
 )
-from .utils import compute_kappa, ensure_keys
+from .utils import (
+    SEED_CFG_MULTIPLIER,
+    SEED_ENS_MULTIPLIER,
+    SEED_MODULUS,
+    compute_kappa,
+    config_seed,
+    ensure_keys,
+)
 from .wit import (
     _ordered_dict_to_sections,
     _unflatten_params,
@@ -35,21 +42,10 @@ _VECTOR_KEYS = frozenset({"pos", "mom", "twist", "QuarkSmear"})
 CFG_PLACEHOLDER = "@CFG@"
 SEED_PLACEHOLDER = "@SEED@"
 
-# Deterministic per-config Propagator seed:
-#   seed = (ensemble_id * SEED_ENS_MULTIPLIER + cfg * SEED_CFG_MULTIPLIER) % SEED_MODULUS + 1
-# The generated batch script reproduces this exact formula in bash arithmetic.
-SEED_ENS_MULTIPLIER = 1000003
-SEED_CFG_MULTIPLIER = 7919
-SEED_MODULUS = 2147483646
-
 
 def omega_propagator_seed(ensemble_id: int, config_number: int) -> int:
-    """Reproducible Propagator RNG seed derived from ensemble ID and config number."""
-    combined = (
-        int(ensemble_id) * SEED_ENS_MULTIPLIER
-        + int(config_number) * SEED_CFG_MULTIPLIER
-    ) % SEED_MODULUS
-    return combined + 1
+    """Deprecated alias for the shared config_seed helper."""
+    return config_seed(ensemble_id, config_number)
 
 
 def _propagator_schema(index: int, quark_label: str) -> List[ContextParam]:
